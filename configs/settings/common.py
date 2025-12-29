@@ -30,7 +30,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "django_cleanup.apps.CleanupSelectedConfig",
     # Custom apps
-    # "apps.accounts",
+    "apps.accounts",
 ]
 
 # ---------------------------------------------------------------
