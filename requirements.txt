@@ -23,6 +23,7 @@ prompt_toolkit==3.0.52
 PyJWT==2.10.1
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.1
+python-json-logger==4.0.0
 redis==7.1.0
 six==1.17.0
 sqlparse==0.5.5
