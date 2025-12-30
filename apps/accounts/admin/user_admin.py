@@ -16,6 +16,7 @@ class UserAdmin(BaseUserAdmin):
         "status",
         "role",
         "is_staff",
+        "is_active",
         "is_superuser",
         "last_login",
         "updated_at",

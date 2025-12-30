@@ -67,6 +67,11 @@ class UserModel(AbstractBaseUser, PermissionsMixin):
         )
         return status
 
+    @property
+    def is_active(self) -> bool:
+        """Check if the user status is active."""
+        return self.status == UserStatus.ACTIVE
+
     def clean(self):
         """
         Ensures phone_number is normalized and valid.
@@ -76,7 +81,7 @@ class UserModel(AbstractBaseUser, PermissionsMixin):
         try:
             self.phone_number = normalize_iran_mobile(self.phone_number)
         except ValidationError as e:
-            raise ValidationError("Invalid phone number.: " + str(e))
+            raise ValidationError("Invalid phone number: " + str(e))
 
     def save(self, *args, **kwargs):
         """
