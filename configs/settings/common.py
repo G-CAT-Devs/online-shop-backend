@@ -12,6 +12,10 @@ SECRET_KEY = ENV_SECRET_KEY
 
 AUTH_USER_MODEL = "accounts.UserModel"
 
+AUTHENTICATION_BACKENDS = [
+    "apps.accounts.backends.AuthIranPhoneBackend",
+]
+
 
 # ---------------------------------------------------------------
 # Installed Apps Configuration
