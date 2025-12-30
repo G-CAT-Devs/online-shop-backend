@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 SECRET_KEY = ENV_SECRET_KEY
 
 
-# AUTH_USER_MODEL = "accounts.UserModel"
+AUTH_USER_MODEL = "accounts.UserModel"
 
 
 # ---------------------------------------------------------------
