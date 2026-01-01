@@ -1,3 +1,5 @@
+from typing import Optional
+from utils import normalize_iran_mobile
 from constants import UserStatus, UserRole
 from apps.accounts.models import UserModel
 
@@ -7,6 +9,21 @@ class UserSelector:
     Selector class for UserModel.
     Contains read-only methods to check user properties.
     """
+
+    @staticmethod
+    def get_user_by_phone_number(raw_phone: str) -> Optional[UserModel]:
+        """
+        Get user by phone number.
+
+        Args:
+            raw_phone (str): Phone number.
+
+        Returns:
+            Optional[UserModel]: User instance if found, None otherwise.
+        """
+        phone = normalize_iran_mobile(raw_phone)
+        user = UserModel.objects.filter(phone=phone).first()
+        return user
 
     @staticmethod
     def is_active(user: UserModel) -> bool:
