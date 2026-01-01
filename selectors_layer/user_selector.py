@@ -11,7 +11,7 @@ class UserSelector:
     """
 
     @staticmethod
-    def get_user_by_phone_number(raw_phone: str) -> Optional[UserModel]:
+    def get_by_phone(raw_phone: str) -> Optional[UserModel]:
         """
         Get user by phone number.
 
@@ -22,8 +22,23 @@ class UserSelector:
             Optional[UserModel]: User instance if found, None otherwise.
         """
         phone = normalize_iran_mobile(raw_phone)
-        user = UserModel.objects.filter(phone=phone).first()
-        return user
+        result = UserModel.objects.filter(phone=phone).first()
+        return result
+
+    @staticmethod
+    def exists_by_phone(raw_phone: str) -> bool:
+        """
+        Check if user with phone number exists.
+
+        Args:
+            raw_phone (str): Phone number.
+
+        Returns:
+            bool: True if user exists, False otherwise.
+        """
+        phone = normalize_iran_mobile(raw_phone)
+        result = UserModel.objects.filter(phone=phone).exists()
+        return result
 
     @staticmethod
     def is_active(user: UserModel) -> bool:
@@ -36,7 +51,8 @@ class UserSelector:
         Returns:
             bool: True if user status is ACTIVE.
         """
-        return user.status == UserStatus.ACTIVE
+        result = user.status == UserStatus.ACTIVE
+        return result
 
     @staticmethod
     def is_banned(user: UserModel) -> bool:
@@ -49,7 +65,8 @@ class UserSelector:
         Returns:
             bool: True if user status is BANNED.
         """
-        return user.status == UserStatus.BANNED
+        result = user.status == UserStatus.BANNED
+        return result
 
     @staticmethod
     def is_inactive(user: UserModel) -> bool:
@@ -62,7 +79,8 @@ class UserSelector:
         Returns:
             bool: True if user status is INACTIVE.
         """
-        return user.status == UserStatus.INACTIVE
+        result = user.status == UserStatus.INACTIVE
+        return result
 
     @staticmethod
     def is_admin(user: UserModel) -> bool:
@@ -75,7 +93,8 @@ class UserSelector:
         Returns:
             bool: True if user role is ADMIN and is_staff is True.
         """
-        return user.role == UserRole.ADMIN and user.is_staff
+        result = user.role == UserRole.ADMIN and user.is_staff
+        return result
 
     @staticmethod
     def is_superuser(user: UserModel) -> bool:
@@ -88,4 +107,5 @@ class UserSelector:
         Returns:
             bool: True if user role is SUPERUSER, is_superuser and is_staff are True.
         """
-        return user.role == UserRole.SUPERUSER and user.is_superuser and user.is_staff
+        result = user.role == UserRole.SUPERUSER and user.is_superuser and user.is_staff
+        return result
