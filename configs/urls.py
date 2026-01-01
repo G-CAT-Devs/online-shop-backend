@@ -17,7 +17,8 @@ urlpatterns = [
     # Admin URL without base_url
     path(base_url + admin_url, admin.site.urls),
     # API v1 routes
-    # path(base_url + "v1/accounts/", include("apps.accounts.api.v1.urls")),
+    path(base_url + "v1/accounts/", include("apps.accounts.api.v1.urls")),
+    path(base_url + "v1/authentication/", include("apps.authentication.api.v1.urls")),
 ]
 
 

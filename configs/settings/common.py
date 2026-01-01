@@ -35,6 +35,7 @@ INSTALLED_APPS = [
     "django_cleanup.apps.CleanupSelectedConfig",
     # Custom apps
     "apps.accounts",
+    "apps.authentication",
 ]
 
 # ---------------------------------------------------------------
