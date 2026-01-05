@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "django_filters",
     "rest_framework",
+    "drf_spectacular",
     "django_cleanup.apps.CleanupSelectedConfig",
     # Custom apps
     "apps.accounts",
@@ -116,6 +117,51 @@ REST_FRAMEWORK = {
         "user": "20/minute",
         "otp": "5/minute",
     },
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# ---------------------------------------------------------------
+# DRF Spectacular (OpenAPI / Swagger) Configuration
+# ---------------------------------------------------------------
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Online Shop API",
+    "DESCRIPTION": "Comprehensive API documentation for Online Shop backend services",
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SCHEMA_PATH_PREFIX": r"/api/v[0-9]",
+    "SERVERS": [
+        {"url": "http://localhost:8000/api", "description": "Development server"},
+        {"url": "https://api.example.com/api", "description": "Production server"},
+    ],
+    "TAGS": [
+        {"name": "Authentication", "description": "User authentication and token management"},
+        {"name": "Accounts", "description": "User account management and profile operations"},
+    ],
+    "CONTACT": {
+        "name": "API Support",
+        "email": "support@example.com",
+    },
+    "LICENSE": {
+        "name": "Proprietary",
+    },
+    "SWAGGER_UI_SETTINGS": {
+        "deepLinking": True,
+        "persistAuthorization": True,
+        "displayOperationId": True,
+        "filter": True,
+    },
+    "APPEND_COMPONENTS": {
+        "securitySchemes": {
+            "Bearer": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+                "description": "Enter your JWT access token in the format: Bearer <token>",
+            }
+        }
+    },
+    "SECURITY": [{"Bearer": []}],
 }
 
 # ---------------------------------------------------------------

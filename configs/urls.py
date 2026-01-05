@@ -3,6 +3,11 @@ from django.conf import settings
 from rest_framework import routers
 from django.urls import path, include
 from django.conf.urls.static import static
+from drf_spectacular.views import (
+    SpectacularAPIView,
+    SpectacularSwaggerView,
+    SpectacularRedocView,
+)
 
 from .env import ENV_ADMIN_URL, ENV_BASE_URL
 
@@ -18,6 +23,22 @@ urlpatterns = [
     path(base_url + admin_url, admin.site.urls),
     # API v1 routes
     # path(base_url + "v1/accounts/", include("apps.accounts.api.v1.urls")),
+    # OpenAPI Schema & Documentation
+    path(
+        base_url + "schema/",
+        SpectacularAPIView.as_view(),
+        name="schema",
+    ),
+    path(
+        base_url + "docs/",
+        SpectacularSwaggerView.as_view(url_name="schema"),
+        name="swagger-ui",
+    ),
+    path(
+        base_url + "redoc/",
+        SpectacularRedocView.as_view(url_name="schema"),
+        name="redoc",
+    ),
 ]
 
 
