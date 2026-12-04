@@ -1,3 +1,8 @@
+import logging
+import re
+from pathlib import PurePosixPath
+
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg import openapi
@@ -8,9 +13,11 @@ from rest_framework.filters import SearchFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from common.utils.mixins import FieldFilterOverviewMixin
-from panel.Ticketing.models import Message, Ticket
+from panel.Ticketing.models import Attachment, Message, Ticket
+from panel.Ticketing.storage import open_attachment
 
 from .filters import MessageFilter, TicketFilter
 from .serializers import (
@@ -21,6 +28,8 @@ from .serializers import (
     TicketListSerializer,
     TicketStatusUpdateSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 ATTACHMENTS_PARAMETER = openapi.Parameter(
     "attachments",
@@ -159,4 +168,36 @@ class MessageRetrieveUpdateDestroyAPIView(generics.RetrieveAPIView):
     lookup_field = "id"
 
     def get_queryset(self):
-        return Message.objects.filter(sender=self.request.user)
+        return Message.objects.filter(ticket__user=self.request.user)
+
+
+class AttachmentDownloadAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, id):
+        attachment = get_object_or_404(
+            Attachment.objects.select_related("message__ticket"),
+            id=id,
+            message__ticket__user=request.user,
+        )
+        try:
+            stream = open_attachment(attachment)
+        except FileNotFoundError:
+            raise Http404 from None
+        except Exception:
+            # Storage errors can contain private paths or credentials; do not leak them.
+            logger.error("Ticket attachment storage read failed")
+            return Response({"detail": "Unable to retrieve attachment."}, status=503)
+
+        suffix = PurePosixPath(attachment.file.name).suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,10}", suffix):
+            suffix = ""
+        response = FileResponse(
+            stream,
+            as_attachment=True,
+            filename=f"attachment-{attachment.id}{suffix}",
+            content_type="application/octet-stream",
+        )
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        return response

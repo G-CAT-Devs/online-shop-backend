@@ -18,4 +18,9 @@ urlpatterns = [
         views.MessageRetrieveUpdateDestroyAPIView.as_view(),
         name="message-detail-update-destroy",
     ),
+    path(
+        "attachments/<uuid:id>/",
+        views.AttachmentDownloadAPIView.as_view(),
+        name="ticket-attachment-download",
+    ),
 ]

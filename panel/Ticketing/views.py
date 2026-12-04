@@ -1,16 +1,23 @@
+import logging
+from pathlib import Path
+
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg import openapi
 from drf_yasg.utils import no_body, swagger_auto_schema
 from rest_framework import generics, viewsets
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import SearchFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from common.utils.mixins import FieldFilterOverviewMixin
-from panel.Ticketing.models import Message, Ticket
+from panel.Ticketing.models import Attachment, Message, Ticket
+from panel.Ticketing.storage import open_attachment
 
 from .filters import MessageFilter, StaffTicketFilter
 from .serializers import (
@@ -20,6 +27,8 @@ from .serializers import (
     TicketDetailSerializer,
     TicketListSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 MESSAGE_CREATE_FORM_PARAMETERS = [
     openapi.Parameter("text", openapi.IN_FORM, type=openapi.TYPE_STRING, required=True),
@@ -109,6 +118,38 @@ class StaffMessageListCreateAPIView(generics.ListCreateAPIView):
 
         serializer = self.get_serializer(queryset, many=True)
         return Response(serializer.data)
+
+
+class StaffAttachmentDownloadAPIView(APIView):
+    # Django admin links use its authenticated staff session; API clients may
+    # continue using the configured JWT authentication. This read-only view
+    # never mutates state.
+    authentication_classes = (*APIView.authentication_classes, SessionAuthentication)
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def get(self, request, id):
+        attachment = get_object_or_404(Attachment, id=id)
+        try:
+            file = open_attachment(attachment)
+        except FileNotFoundError:
+            raise Http404 from None
+        except Exception:
+            logger.error("Ticket attachment storage read failed")
+            return Response({"detail": "Unable to retrieve attachment."}, status=503)
+        suffix = Path(attachment.file.name).suffix.lower()
+        if not (suffix.startswith(".") and suffix[1:].isascii() and suffix[1:].isalnum()):
+            suffix = ""
+        if len(suffix) > 10:
+            suffix = ""
+        response = FileResponse(
+            file,
+            as_attachment=True,
+            filename=f"attachment-{attachment.id}{suffix}",
+            content_type="application/octet-stream",
+        )
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class StaffMessageRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):

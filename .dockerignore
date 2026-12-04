@@ -1,31 +1,50 @@
-.git
-.gitignore
+# Keep credentials, private keys, data, and the development environment out of
+# the build context (including similarly named files anywhere in the tree).
 .env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+# Obsolete host-side setup wizard contains insecure legacy defaults.
+start.sh
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+.git
+.github
+.agents
 .venv
-venv/
-env/
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+venv
+ENV
+env
+__pycache__
+*.py[cod]
 .Python
+*.sqlite3*
 *.db
-db.sqlite3
-
-# Data volumes
-postgres_data/
-minio_data/
-redis_data/
-
-# Logs
-logs/
+logs
 *.log
-
-# Media/Static
-mediafiles/
-staticfiles/
-
-# IDEs
-.idea/
-.vscode/
+media
+mediafiles
+private_tickets
+staticfiles
+postgres_data
+redis_data
+minio_data
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage*
+htmlcov
+.tox
+.nox
+build
+dist
+*.egg-info
+.idea
+.vscode
 *.swp

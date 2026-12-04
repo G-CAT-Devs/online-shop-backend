@@ -1,6 +1,5 @@
 import logging
 
-from django.conf import settings
 from django.db import IntegrityError
 from rest_framework import status
 from rest_framework.response import Response
@@ -21,20 +20,20 @@ def custom_exception_handler(exc, context):
     if response is None:
         # Handle Database Integrity Errors (e.g., duplicate unique constraint, foreign key violation)
         if isinstance(exc, IntegrityError):
-            logger.warning(f"IntegrityError: {str(exc)}", exc_info=True)
-            data = {"detail": "Database constraint violation or conflict."}
-            return Response(data, status=status.HTTP_409_CONFLICT)
+            # Database errors can contain private values; never log their message.
+            logger.warning("Database constraint violation")
+            return Response(
+                {"detail": "Database constraint violation or conflict."},
+                status=status.HTTP_409_CONFLICT,
+            )
 
-        # Handle all other unhandled server exceptions (500 errors)
-        logger.error(f"Unhandled Exception occurred in request: {str(exc)}", exc_info=True)
-
-        # Include detailed error in DEBUG mode for development DX
-        if settings.DEBUG:
-            data = {"detail": f"Internal Server Error: {str(exc)}"}
-        else:
-            data = {"detail": "A server error occurred. Please contact support."}
-
-        return Response(data, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        # Exception messages and tracebacks can contain payment or delivery secrets.
+        # Log only the class and return a generic message, including in DEBUG mode.
+        logger.error("Unhandled API exception: %s", type(exc).__name__)
+        return Response(
+            {"detail": "A server error occurred. Please contact support."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     # For standard DRF exceptions, the response object is returned and will go
     # to the ApiRenderer to format standard {status, message, data, errors}.

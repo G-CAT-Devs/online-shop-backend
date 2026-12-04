@@ -141,6 +141,36 @@ class Attachment(BaseModel):
         verbose_name = _("Attachment")
         verbose_name_plural = _("Attachments")
 
+    def save(self, *args, **kwargs):
+        # Bypass the public default storage for new and replacement uploads,
+        # including files uploaded through Django admin. Existing names retain
+        # their old storage semantics until an operator migrates them.
+        from .storage import delete_private_attachment, save_private_attachment
+
+        new_name = None
+        original_file = self.file
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            update_fields = set(update_fields)
+            kwargs["update_fields"] = update_fields
+        saves_file = update_fields is None or "file" in update_fields
+        if saves_file and self.file and not self.file._committed:
+            new_name = save_private_attachment(self.file.file)
+            self.file = new_name
+        try:
+            if new_name and len(new_name) > self._meta.get_field("file").max_length:
+                raise ValueError("Private attachment name exceeds the file field limit.")
+            super().save(*args, **kwargs)
+        except Exception:
+            if new_name:
+                try:
+                    delete_private_attachment(new_name)
+                except OSError:
+                    # Do not replace the original database error with cleanup failure.
+                    pass
+                self.file = original_file
+            raise
+
     def __str__(self):
         try:
             return self.file.name.split("/")[-1]

@@ -1,5 +1,13 @@
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlparse
+
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -7,6 +15,7 @@ from rest_framework.test import APITestCase
 
 from billing.models import DiscountCode
 from panel.Ticketing.models import Attachment, Message, Ticket, TicketType
+from panel.Ticketing.storage import PRIVATE_NAME_PREFIX, open_attachment
 from panel.Ticketing.validators import validate_attachment_extension
 
 User = get_user_model()
@@ -160,3 +169,92 @@ class PanelBillingAndTicketingTestCase(APITestCase):
             self.staff_discount_list_url, {"code": "WINTER20", "percent": 20}
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class PrivateTicketAttachmentTests(APITestCase):
+    def setUp(self):
+        self.storage_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.storage_dir.cleanup)
+        self.root = Path(self.storage_dir.name)
+        self.override = override_settings(
+            MEDIA_ROOT=str(self.root / "media"),
+            TICKET_ATTACHMENT_PRIVATE_ROOT=str(self.root / "private"),
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        self.owner = User.objects.create_user(username="owner", password="password")
+        self.other = User.objects.create_user(username="other", password="password")
+        self.staff = User.objects.create_user(username="support", password="password", is_staff=True)
+        ticket = Ticket.objects.create(user=self.owner, title="Private")
+        self.message = Message.objects.create(ticket=ticket, sender=self.owner, text="Help")
+        self.attachment = Attachment.objects.create(
+            message=self.message,
+            file=SimpleUploadedFile("customer-secret.txt", b"confidential"),
+        )
+        self.url = reverse("staff-ticket-attachment-download", kwargs={"id": self.attachment.id})
+
+    def test_staff_can_download_via_authenticated_link(self):
+        self.client.force_authenticate(self.staff)
+        listing = self.client.get(reverse("staff-ticket-messages", kwargs={"id": self.message.ticket_id}))
+        file_url = listing.json()["data"]["results"][0]["attachments"][0]["file"]
+        self.assertEqual(urlparse(file_url).path, self.url)
+        self.assertNotIn(self.attachment.file.name, file_url)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), b"confidential")
+        self.assertEqual(response["Content-Type"], "application/octet-stream")
+        self.assertIn("attachment;", response["Content-Disposition"])
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        response.close()
+
+    def test_staff_download_requires_staff_and_authentication(self):
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        for user in (self.owner, self.other):
+            self.client.force_authenticate(user)
+            self.assertEqual(self.client.get(self.url).status_code, 403)
+
+    def test_staff_download_accepts_admin_session_in_production(self):
+        with override_settings(DEBUG=False):
+            self.client.force_login(self.staff)
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), b"confidential")
+        response.close()
+
+    def test_new_storage_path_is_random_and_outside_media(self):
+        name = self.attachment.file.name
+        self.assertTrue(name.startswith(PRIVATE_NAME_PREFIX))
+        self.assertNotIn("customer-secret", name)
+        self.assertFalse((self.root / "media" / name).exists())
+        self.assertTrue((self.root / "private" / name[len(PRIVATE_NAME_PREFIX):]).is_file())
+        with open_attachment(self.attachment) as stream:
+            self.assertEqual(stream.read(), b"confidential")
+
+    def test_private_root_cannot_be_under_media(self):
+        with override_settings(TICKET_ATTACHMENT_PRIVATE_ROOT=str(self.root / "media" / "nested")):
+            with self.assertRaises(ImproperlyConfigured):
+                Attachment.objects.create(
+                    message=self.message, file=SimpleUploadedFile("file.txt", b"secret")
+                )
+
+    def test_unsaved_file_cleanup_on_database_failure(self):
+        with patch("django.db.models.Model.save", side_effect=IntegrityError("failure")):
+            with self.assertRaises(IntegrityError):
+                Attachment.objects.create(
+                    message=self.message, file=SimpleUploadedFile("file.txt", b"secret")
+                )
+        files = list((self.root / "private").iterdir())
+        self.assertEqual(len(files), 1)
+
+    @patch("panel.Ticketing.views.open_attachment")
+    def test_staff_storage_failure_does_not_disclose_path(self, open_file):
+        self.client.force_authenticate(self.staff)
+        open_file.side_effect = OSError("private/path and secret-token")
+        with self.assertLogs("panel.Ticketing.views", level="ERROR") as captured:
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("private/path", response.content.decode())
+        self.assertNotIn("secret-token", response.content.decode())
+        self.assertNotIn("private/path", " ".join(captured.output))
+        self.assertNotIn("secret-token", " ".join(captured.output))

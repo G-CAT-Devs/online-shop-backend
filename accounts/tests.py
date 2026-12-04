@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError
@@ -14,8 +15,11 @@ from .validators import profile_picture_validator
 
 User = get_user_model()
 
+
 class UserProfileUpdateViewTestCase(TestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.url = reverse("profile")
         self.user_password = "strongpassword123"
         self.user = User.objects.create_user(
@@ -36,6 +40,9 @@ class UserProfileUpdateViewTestCase(TestCase):
         response = self.client.get(reverse("profile"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["data"]["first_name"], self.user.first_name)
+        for field in ("current_password", "password", "password_confirm"):
+            self.assertNotIn(field, response.json()["data"])
+        self.assertNotIn(self.user_password, response.content.decode())
 
     def test_authenticated_user_can_update_profile_fields(self):
         self.client.force_authenticate(user=self.user)
@@ -53,9 +60,18 @@ class UserProfileUpdateViewTestCase(TestCase):
         self.client.force_authenticate(user=self.user)
         new_password = "newstrongpassword456"
         response = self.client.patch(
-            self.url, {"password": new_password, "password_confirm": new_password}
+            self.url,
+            {
+                "current_password": self.user_password,
+                "password": new_password,
+                "password_confirm": new_password,
+            },
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for field in ("current_password", "password", "password_confirm"):
+            self.assertNotIn(field, response.json()["data"])
+        self.assertNotIn(self.user_password, response.content.decode())
+        self.assertNotIn(new_password, response.content.decode())
 
         # Reload user from DB and verify password change
         self.user.refresh_from_db()
@@ -65,7 +81,12 @@ class UserProfileUpdateViewTestCase(TestCase):
     def test_password_change_validation_fails_on_mismatch(self):
         self.client.force_authenticate(user=self.user)
         response = self.client.patch(
-            self.url, {"password": "newpassword1", "password_confirm": "newpassword2"}
+            self.url,
+            {
+                "current_password": self.user_password,
+                "password": "newpassword1",
+                "password_confirm": "newpassword2",
+            },
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -73,6 +94,75 @@ class UserProfileUpdateViewTestCase(TestCase):
         json_data = response.json()
         self.assertFalse(json_data["status"])
         self.assertIn("password", json_data["errors"])
+
+    def test_password_change_requires_correct_current_password(self):
+        self.client.force_authenticate(user=self.user)
+        for extra in ({}, {"current_password": "incorrect"}):
+            with self.subTest(extra=extra):
+                response = self.client.patch(
+                    self.url,
+                    {
+                        "password": "newstrongpassword456",
+                        "password_confirm": "newstrongpassword456",
+                        "first_name": "ShouldNotChange",
+                        **extra,
+                    },
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("current_password", response.json()["errors"])
+                self.user.refresh_from_db()
+                self.assertTrue(self.user.check_password(self.user_password))
+                self.assertEqual(self.user.first_name, "Test")
+
+    def test_password_change_rejects_weak_and_user_similar_passwords(self):
+        self.client.force_authenticate(user=self.user)
+        for new_password in ("123", self.user.username):
+            with self.subTest(password=new_password):
+                response = self.client.patch(
+                    self.url,
+                    {
+                        "current_password": self.user_password,
+                        "password": new_password,
+                        "password_confirm": new_password,
+                    },
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("password", response.json()["errors"])
+                self.user.refresh_from_db()
+                self.assertTrue(self.user.check_password(self.user_password))
+
+    def test_password_confirmation_without_new_password_is_rejected(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.patch(self.url, {"password_confirm": "ignored"})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.user_password))
+
+    def test_user_cannot_update_another_users_profile_or_privileged_fields(self):
+        other = User.objects.create_user(
+            username="other", password="password1234", first_name="Other"
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.patch(
+            self.url,
+            {
+                "id": other.pk,
+                "is_staff": True,
+                "is_superuser": True,
+                "username": "other",
+                "email": "hijacked@example.com",
+                "first_name": "Updated",
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Updated")
+        self.assertEqual(self.user.username, "testuser")
+        self.assertEqual(self.user.email, "testuser@example.com")
+        self.assertFalse(self.user.is_staff)
+        self.assertFalse(self.user.is_superuser)
+        self.assertEqual(other.first_name, "Other")
 
 
 class ProfilePictureValidatorTestCase(SimpleTestCase):

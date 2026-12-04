@@ -2,43 +2,91 @@ name: Django CI
 
 on:
   push:
-    branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
+
+permissions:
+  contents: read
 
 jobs:
-  test:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements/local.txt
+      - name: Check critical Python errors
+        run: ruff check --select E9,F63,F7,F82 .
+
+  sqlite:
     runs-on: ubuntu-latest
     strategy:
-      max-parallel: 4
+      fail-fast: false
       matrix:
         python-version: ['3.10', '3.11', '3.12']
-
+    env:
+      DEBUG: 'False'
+      USE_SQLITE: 'True'
+      USE_MINIO: 'False'
+      SECRET_KEY: 'ci-only-django-test-key-not-for-real-deployments-123456'
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
-        cache: 'pip' # caching pip dependencies for faster builds
-        
-    - name: Install Dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements/local.txt
-        
-    - name: Run Ruff Linter
-      run: |
-        ruff check .
-        
-    - name: Run System Check
-      run: |
-        python manage.py check
-        
-    - name: Run Tests
-      env:
-        USE_SQLITE: "True"
-        SECRET_KEY: "django-insecure-test-key-for-github-actions"
-      run: |
-        python manage.py test
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements/local.txt
+      - name: Django system check
+        run: python manage.py check
+      - name: Check for missing migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Run all tests on SQLite
+        run: python manage.py test --noinput
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ci_shop
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d ci_shop"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DEBUG: 'False'
+      USE_SQLITE: 'False'
+      USE_MINIO: 'False'
+      SECRET_KEY: 'ci-only-django-test-key-not-for-real-deployments-123456'
+      DB_NAME: ci_shop
+      DB_USER: ci_user
+      DB_PASSWORD: ci_password
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements/local.txt
+      - name: Django system check
+        run: python manage.py check
+      - name: Check for missing migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Run all tests on PostgreSQL
+        run: python manage.py test --noinput

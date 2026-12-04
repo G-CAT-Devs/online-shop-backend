@@ -1,5 +1,3 @@
-import json
-
 import requests
 from django.conf import settings
 from django.utils.translation import gettext as _
@@ -57,19 +55,39 @@ class ZarinpalClient:
             # "metadata": {"email": email, "mobile": str(mobile) if mobile else ""},
         }
 
-        print(data)
-        data_json = json.dumps(data)
-        headers = {"content-type": "application/json", "content-length": str(len(data_json))}
         try:
-            response = requests.post(ZP_API_REQUEST, data=data_json, headers=headers, timeout=10)
+            response = requests.post(
+                ZP_API_REQUEST, json=data, timeout=10, allow_redirects=False
+            )
+            if not 200 <= response.status_code < 300:
+                return {
+                    "status": None,
+                    "code": 502,
+                    "detail": _("Error in connection with the payment gateway"),
+                }
             json_response = response.json()
-            if json_response.get("data"):
-                authority = str(json_response["data"]["authority"])
-                url = ZP_API_STARTPAY + authority
-                return {"status": True, "url": url, "authority": authority}
+            gateway_data = json_response.get("data")
+            if gateway_data and gateway_data.get("code") == 100:
+                authority = gateway_data.get("authority")
+                if (
+                    isinstance(authority, str)
+                    and 1 <= len(authority) <= 128
+                    and authority.isascii()
+                    and all(char.isalnum() or char in "_-" for char in authority)
+                ):
+                    url = ZP_API_STARTPAY + authority
+                    return {"status": True, "url": url, "authority": authority}
+                return {
+                    "status": None,
+                    "code": 502,
+                    "detail": _("Invalid payment gateway response"),
+                }
+            if gateway_data:
+                error_code = gateway_data.get("code")
             else:
-                error_code = json_response.get("errors", {}).get("code", None)
-                return {"status": False, "code": error_code}
+                errors = json_response.get("errors")
+                error_code = errors.get("code") if isinstance(errors, dict) else None
+            return {"status": False, "code": error_code if type(error_code) is int else None}
         except requests.exceptions.Timeout:
             return {"status": None, "code": 502, "detail": _("Connection timed out")}
         except requests.exceptions.ConnectionError:
@@ -84,20 +102,45 @@ class ZarinpalClient:
     @classmethod
     def verify(cls, authority, amount):
         data = {"merchant_id": cls.MERCHANT_ID, "amount": amount, "authority": authority}
-        data_json = json.dumps(data)
-        headers = {"content-type": "application/json", "content-length": str(len(data_json))}
         try:
-            response = requests.post(ZP_API_VERIFY, data=data_json, headers=headers, timeout=10)
+            response = requests.post(
+                ZP_API_VERIFY, json=data, timeout=10, allow_redirects=False
+            )
+            if not 200 <= response.status_code < 300:
+                return {
+                    "status": None,
+                    "code": 502,
+                    "detail": _("Error in connection with the payment gateway"),
+                }
             json_response = response.json()
             if json_response.get("data"):
                 code = json_response["data"]["code"]
+                if type(code) is not int:
+                    return {
+                        "status": None,
+                        "code": 502,
+                        "detail": _("Invalid payment gateway response"),
+                    }
                 if code == 100:
-                    return {"status": True, "code": code, "ref_id": json_response["data"]["ref_id"]}
+                    ref_id = json_response["data"].get("ref_id")
+                    if not (
+                        isinstance(ref_id, (int, str))
+                        and not isinstance(ref_id, bool)
+                        and str(ref_id).isascii()
+                        and str(ref_id).isdigit()
+                    ):
+                        return {
+                            "status": None,
+                            "code": 502,
+                            "detail": _("Invalid payment gateway response"),
+                        }
+                    return {"status": True, "code": code, "ref_id": ref_id}
                 else:
                     return {"status": False, "code": code}
             else:
-                error_code = json_response.get("errors", {}).get("code", None)
-                return {"status": False, "code": error_code}
+                errors = json_response.get("errors")
+                error_code = errors.get("code") if isinstance(errors, dict) else None
+                return {"status": False, "code": error_code if type(error_code) is int else None}
         except requests.exceptions.Timeout:
             return {"status": None, "code": 502, "detail": _("Connection timed out")}
         except requests.exceptions.ConnectionError:

@@ -1,6 +1,7 @@
 import os
 
 from django.conf import settings
+from django.urls import reverse
 from rest_framework import serializers
 
 from panel.Ticketing.models import Attachment, Message, Ticket, TicketType
@@ -11,12 +12,20 @@ MAX_ATTACHMENTS_PER_MESSAGE = settings.TICKET_ATTACHMENT_MAX_FILES
 
 
 class AttachmentSerializer(serializers.ModelSerializer):
+    file = serializers.SerializerMethodField()
     file_type = serializers.SerializerMethodField()
 
     class Meta:
         model = Attachment
         fields = ["id", "file", "created_at", "file_type"]
         ref_name = "attachment_panel"
+
+    def get_file(self, obj):
+        if not obj.file:
+            return None
+        url = reverse("staff-ticket-attachment-download", kwargs={"id": obj.id})
+        request = self.context.get("request")
+        return request.build_absolute_uri(url) if request else url
 
     def get_file_type(self, obj):
         if not obj.file:

@@ -1,0 +1,77 @@
+"""Supplier-owned snapshots and inert fulfillment scaffolding.
+
+No model here is registered in the Django admin. Purchase/transition services are
+intentionally absent: see README.md before extending these models.
+"""
+
+import uuid
+
+from django.db import models
+
+
+class Supplier(models.TextChoices):
+    AIX = "aix", "AIX"
+    AKUNDING = "akunding", "Akunding"
+
+
+class SupplierProduct(models.Model):
+    """An advisory supplier snapshot, never the shop's reserved inventory."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=16, choices=Supplier.choices)
+    external_sku = models.CharField(max_length=255)
+    name = models.CharField(max_length=255)
+    supplier_price = models.DecimalField(max_digits=20, decimal_places=8)
+    currency = models.CharField(max_length=4, default="USDT", editable=False)
+    supplier_stock = models.PositiveIntegerField()
+    available = models.BooleanField(default=False)
+    last_seen_sync = models.UUIDField(editable=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("provider", "external_sku"), name="supplier_product_key"
+            )
+        ]
+
+
+class CatalogSyncLock(models.Model):
+    """One row per provider to serialize applying completed catalog fetches."""
+
+    provider = models.CharField(max_length=16, choices=Supplier.choices, primary_key=True)
+    generation = models.PositiveBigIntegerField(default=0, editable=False)
+    last_successful_generation = models.PositiveBigIntegerField(default=0, editable=False)
+
+
+class Fulfillment(models.Model):
+    """Inert persistence scaffold, not permission to place an external order.
+
+    Future fulfillment code must create a row transactionally before any POST,
+    lock it when acquiring work, keep its request UUID and purchase parameters
+    immutable on retries, and safely reconcile unknown outcomes. Currently no
+    code in this app initiates a supplier purchase or changes this state.
+    """
+
+    class Status(models.TextChoices):
+        CREATED = "created", "Created"
+        DELIVERED = "delivered", "Delivered"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order_item = models.OneToOneField(
+        "shop.OrderItem", on_delete=models.PROTECT, related_name="supplier_fulfillment"
+    )
+    request_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.CREATED)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class EncryptedDelivery(models.Model):
+    """Opaque Fernet ciphertext in a separate table; never put plaintext here."""
+
+    fulfillment = models.OneToOneField(
+        Fulfillment, on_delete=models.PROTECT, primary_key=True, related_name="encrypted_delivery"
+    )
+    ciphertext = models.BinaryField(editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)

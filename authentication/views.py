@@ -9,10 +9,13 @@ from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .serializers import LogoutSerializer, MyTokenObtainPairSerializer, UserRegisterSerializer
+from .throttling import LoginIPThrottle, RegisterIPThrottle
 
 User = get_user_model()
 
@@ -27,7 +30,9 @@ class SwaggerSessionLogoutView(View):
         return self.logout(request)
 
     def logout(self, request):
-        next_url = request.GET.get("next") or request.POST.get("next") or reverse("schema-swagger-ui")
+        next_url = (
+            request.GET.get("next") or request.POST.get("next") or reverse("schema-swagger-ui")
+        )
         allowed_hosts = {request.get_host(), *settings.ALLOWED_HOSTS}
 
         if not url_has_allowed_host_and_scheme(
@@ -43,12 +48,15 @@ class SwaggerSessionLogoutView(View):
 
 class UserRegisterView(generics.CreateAPIView):
     queryset = User.objects.all()
+    authentication_classes = ()
     permission_classes = (AllowAny,)
     serializer_class = UserRegisterSerializer
+    throttle_classes = (*generics.CreateAPIView.throttle_classes, RegisterIPThrottle)
 
 
 class MyTokenObtainPairView(TokenObtainPairView):
     serializer_class = MyTokenObtainPairSerializer
+    throttle_classes = (*TokenObtainPairView.throttle_classes, LoginIPThrottle)
 
 
 class LogoutView(APIView):
@@ -63,10 +71,16 @@ class LogoutView(APIView):
         serializer.is_valid(raise_exception=True)
 
         try:
-            refresh_token = serializer.validated_data["refresh"]
-            token = RefreshToken(refresh_token)
+            token = RefreshToken(serializer.validated_data["refresh"])
+            user_id = token.get(jwt_settings.USER_ID_CLAIM)
+            request_user_id = getattr(request.user, jwt_settings.USER_ID_FIELD)
+            if user_id is None or str(user_id) != str(request_user_id):
+                raise TokenError("Token owner does not match request user")
             token.blacklist()
+        except TokenError:
+            return Response(
+                {"detail": "Invalid refresh token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-            return Response(status=status.HTTP_204_NO_CONTENT)
-        except Exception as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)

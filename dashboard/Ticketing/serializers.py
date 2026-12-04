@@ -3,6 +3,7 @@ import os
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
+from rest_framework.reverse import reverse
 
 from panel.Ticketing.models import Attachment, Message, Ticket, TicketType
 from panel.Ticketing.validators import validate_attachment_extension
@@ -18,11 +19,21 @@ class TicketTypeSerializer(serializers.ModelSerializer):
 
 
 class AttachmentSerializer(serializers.ModelSerializer):
+    file = serializers.SerializerMethodField()
     file_type = serializers.SerializerMethodField()
 
     class Meta:
         model = Attachment
         fields = ["id", "file", "created_at", "file_type"]
+
+    def get_file(self, obj):
+        if not obj.file:
+            return None
+        return reverse(
+            "ticket-attachment-download",
+            kwargs={"id": obj.id},
+            request=self.context.get("request"),
+        )
 
     def get_file_type(self, obj):
         if not obj.file:

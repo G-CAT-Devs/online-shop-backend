@@ -27,8 +27,13 @@ DEBUG = env("DEBUG")
 ENABLE_FIELD_FILTER_PAGINATION = env("ENABLE_FIELD_FILTER_PAGINATION")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 
-if not DEBUG and SECRET_KEY == "django-insecure-CHANGE-ME-IN-PRODUCTION":
-    raise ImproperlyConfigured("Set a production SECRET_KEY before running with DEBUG=False.")
+if not DEBUG and (
+    len(SECRET_KEY) < 50
+    or SECRET_KEY.startswith("django-insecure-")
+    or "change-me" in SECRET_KEY.lower()
+    or "your-secret" in SECRET_KEY.lower()
+):
+    raise ImproperlyConfigured("Set a unique, random SECRET_KEY of at least 50 characters in production.")
 
 # --- Application Definitions ---
 DJANGO_APPS = [
@@ -57,6 +62,10 @@ LOCAL_APPS = [
     "common",
     "panel.apps.PanelConfig",
     "dashboard.apps.DashboardConfig",
+    "shop.apps.ShopConfig",
+    "central_auth.apps.CentralAuthConfig",
+    "shop_payments.apps.ShopPaymentsConfig",
+    "shop_suppliers.apps.ShopSuppliersConfig",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -113,9 +122,10 @@ else:
             "ENGINE": "django.db.backends.postgresql",
             "NAME": env("DB_NAME", default="online_shop_db"),
             "USER": env("DB_USER", default="online_shop_user"),
-            "PASSWORD": env("DB_PASSWORD", default="strong_password_123"),
+            "PASSWORD": env("DB_PASSWORD", default=""),
             "HOST": env("DB_HOST", default="localhost"),
             "PORT": env("DB_PORT", default="5432"),
+            "CONN_MAX_AGE": env.int("DB_CONN_MAX_AGE", default=60),
         }
     }
 
@@ -135,6 +145,7 @@ USE_TZ = True
 
 # --- CORS (Cross-Origin Resource Sharing) ---
 CORS_ALLOWED_ORIGINS = env("ALLOWED_CORS")
+CORS_ALLOW_CREDENTIALS = env.bool("CORS_ALLOW_CREDENTIALS", default=False)
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 
 # --- Static and Media Files (with MinIO/S3) ---
@@ -149,6 +160,9 @@ TICKET_ATTACHMENT_MAX_FILE_SIZE = env.int(
     default=100 * 1024 * 1024,
 )
 TICKET_ATTACHMENT_MAX_FILES = env.int("TICKET_ATTACHMENT_MAX_FILES", default=5)
+TICKET_ATTACHMENT_PRIVATE_ROOT = env(
+    "TICKET_ATTACHMENT_PRIVATE_ROOT", default=str(BASE_DIR / "private_tickets")
+)
 TICKET_ATTACHMENT_BLOCKED_EXTENSIONS = env.list(
     "TICKET_ATTACHMENT_BLOCKED_EXTENSIONS",
     default=[".exe", ".bat", ".cmd", ".sh"],
@@ -212,6 +226,16 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_PAGINATION_CLASS": "config.pagination.DefaultPagination",
     "PAGE_SIZE": 10,
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": env("REST_THROTTLE_ANON_RATE", default="200/hour"),
+        "user": env("REST_THROTTLE_USER_RATE", default="1000/hour"),
+        "auth_login": env("REST_THROTTLE_LOGIN_RATE", default="5/minute"),
+        "auth_register": env("REST_THROTTLE_REGISTER_RATE", default="5/hour"),
+    },
     "EXCEPTION_HANDLER": "config.exception_handler.custom_exception_handler",
 }
 
@@ -248,68 +272,17 @@ ZARINPAL_MERCHANT_ID = env("ZARINPAL_MERCHANT_ID", default=None)
 CALLBACK_URL = env("CALLBACK_URL", default="https://example.com/payment/verify/")
 CANCEL_URL = env("CANCEL_URL", default="https://example.com/payment/cancel/")
 
-# --- Logging ---
-LOGS_DIR = BASE_DIR / "logs"
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
+# Log to stdout/stderr. Do not write rotating log files from multiple workers.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
-        "verbose": {
-            "format": "{levelname} {asctime} [{module}:{lineno}] {message}",
-            "style": "{",
-        },
-        "simple": {
-            "format": "{levelname} {message}",
-            "style": "{",
-        },
+        "simple": {"format": "{levelname} {name} {message}", "style": "{"},
     },
     "handlers": {
-        "info_file": {
-            "level": "INFO",
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": LOGS_DIR / "info.log",
-            "maxBytes": 1024 * 1024 * 10,
-            "backupCount": 5,
-            "formatter": "verbose",
-            "encoding": "utf-8",
-        },
-        "warning_file": {
-            "level": "WARNING",
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": LOGS_DIR / "warning.log",
-            "maxBytes": 1024 * 1024 * 10,
-            "backupCount": 5,
-            "formatter": "verbose",
-            "encoding": "utf-8",
-        },
-        "error_file": {
-            "level": "ERROR",
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": LOGS_DIR / "error.log",
-            "maxBytes": 1024 * 1024 * 10,
-            "backupCount": 5,
-            "formatter": "verbose",
-            "encoding": "utf-8",
-        },
-        "console": {
-            "level": "DEBUG",
-            "class": "logging.StreamHandler",
-            "formatter": "simple",
-        },
+        "console": {"class": "logging.StreamHandler", "formatter": "simple"},
     },
-    "loggers": {
-        "django": {
-            "handlers": ["console", "info_file", "warning_file", "error_file"],
-            "level": "INFO",
-            "propagate": True,
-        },
-        "django.request": {
-            "handlers": ["error_file", "console"],
-            "level": "ERROR",
-            "propagate": False,
-        },
-    },
+    "root": {"handlers": ["console"], "level": env("LOG_LEVEL", default="INFO")},
 }
 
 # --- Celery Settings ---
@@ -320,6 +293,12 @@ CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", default="redis://localhost:
 SECURE_SSL_REDIRECT = env("SECURE_SSL_REDIRECT")
 SESSION_COOKIE_SECURE = env("SESSION_COOKIE_SECURE")
 CSRF_COOKIE_SECURE = env("CSRF_COOKIE_SECURE")
+SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False)
+SECURE_HSTS_PRELOAD = env.bool("SECURE_HSTS_PRELOAD", default=False)
+# Enable this only behind an ingress that strips untrusted forwarded headers.
+if env.bool("TRUST_PROXY_HTTPS", default=False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_HTTPONLY = True
-CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_HTTPONLY = True
 X_FRAME_OPTIONS = "DENY"
