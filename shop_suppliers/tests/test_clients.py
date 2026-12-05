@@ -195,6 +195,7 @@ class SupplierClientTests(SimpleTestCase):
             {
                 "external_sku": "opaque-1",
                 "name": "Account",
+                "description": "",
                 "supplier_price": Decimal("8.00"),
                 "currency": "USDT",
                 "supplier_stock": 24,
@@ -211,6 +212,51 @@ class SupplierClientTests(SimpleTestCase):
         self.assertEqual(products[0]["external_sku"], "1")
         self.assertEqual(products[0]["supplier_price"], Decimal("1.23456789"))
         self.assertEqual([p["available"] for p in products], [True, False, False])
+
+    def test_product_descriptions_are_preserved_and_bounded(self):
+        self.response(
+            _json(
+                {
+                    "ok": True,
+                    "products": [
+                        _aix_product(description="One month plan\nSupports 1 device"),
+                        _aix_product(id="no-desc", description=None),
+                    ],
+                }
+            )
+        )
+        products = AixClient().list_products()
+        self.assertEqual(products[0]["description"], "One month plan\nSupports 1 device")
+        self.assertEqual(products[1]["description"], "")
+
+        # Akunding separates description and features; both are kept.
+        self.response(
+            _json(
+                [
+                    _akunding_product(description="Instant code", features="Works worldwide"),
+                    _akunding_product(id=2, description="", features=""),
+                ]
+            )
+        )
+        products = AkundingClient().list_products()
+        self.assertEqual(products[0]["description"], "Instant code\n\nWorks worldwide")
+        self.assertEqual(products[1]["description"], "")
+
+        # Oversized or binary descriptions reject the whole catalog.
+        for client_class, body in (
+            (
+                AixClient,
+                _json({"ok": True, "products": [_aix_product(description="x" * 10_001)]}),
+            ),
+            (
+                AkundingClient,
+                _json([_akunding_product(description="bad\x00text")]),
+            ),
+        ):
+            with self.subTest(client=client_class.__name__):
+                self.response(body)
+                with self.assertRaises(SupplierResponseError):
+                    client_class().list_products()
 
     def test_balances_are_decimal_usdt_and_do_not_assume_foreign_currency(self):
         self.response(b'{"ok":true,"balance":"25.40","currency":"USDT"}')

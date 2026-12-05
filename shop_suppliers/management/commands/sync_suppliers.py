@@ -100,6 +100,7 @@ class Command(BaseCommand):
                     {
                         "external_sku": snapshot.external_sku,
                         "name": snapshot.name,
+                        "description": snapshot.description,
                         "supplier_price": snapshot.supplier_price,
                         "supplier_stock": snapshot.supplier_stock,
                         "available": snapshot.available,
@@ -137,6 +138,7 @@ class Command(BaseCommand):
                 defaults = {
                     "category": category,
                     "name": snapshot["name"][:200],
+                    "description": snapshot.get("description", "")[:5000],
                     "kind": Product.Kind.SUBSCRIPTION,
                     "price": _price(snapshot["supplier_price"]),
                     "currency": "USD",

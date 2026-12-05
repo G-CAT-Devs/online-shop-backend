@@ -21,6 +21,7 @@ class SupplierProduct(models.Model):
     provider = models.CharField(max_length=16, choices=Supplier.choices)
     external_sku = models.CharField(max_length=255)
     name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
     supplier_price = models.DecimalField(max_digits=20, decimal_places=8)
     currency = models.CharField(max_length=4, default="USDT", editable=False)
     supplier_stock = models.PositiveIntegerField()

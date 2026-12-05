@@ -16,6 +16,7 @@ from shop_suppliers.models import CatalogSyncLock, SupplierProduct
 RECORD = {
     "external_sku": "sku-1",
     "name": "AI Account",
+    "description": "One month subscription\nInstant delivery",
     "supplier_price": Decimal("8.00"),
     "currency": "USDT",
     "supplier_stock": 10,
@@ -67,6 +68,7 @@ class SyncSuppliersCommandTests(TransactionTestCase):
         self.assertEqual(product.external_sku, "sku-1")
         self.assertFalse(product.is_active)
         self.assertEqual(product.stock_quantity, 0)  # supplier stock is advisory
+        self.assertEqual(product.description, "One month subscription\nInstant delivery")
         self.assertIn("Imported 1 new", output)
 
     @override_settings(

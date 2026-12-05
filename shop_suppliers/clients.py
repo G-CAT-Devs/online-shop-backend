@@ -39,6 +39,7 @@ class SupplierRateLimitError(SupplierClientError):
 
 
 _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+_MAX_DESCRIPTION = 10_000
 _MAX_STOCK = 2_147_483_647
 _MAX_ATTEMPTS = 3
 _MAX_RETRY_DELAY = 5.0
@@ -157,6 +158,24 @@ def _boolean(value):
 def _currency(record, *, required):
     if (required or "currency" in record) and record.get("currency") != "USDT":
         _invalid_response()
+
+
+def _description(value):
+    """Optional free text: tolerate absence, bound size, keep line breaks."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        _invalid_response()
+    value = value.strip()
+    if not value:
+        return ""
+    if len(value) > _MAX_DESCRIPTION or "\x00" in value:
+        _invalid_response()
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        _invalid_response()
+    return value
 
 
 def _retry_after(value):
@@ -341,6 +360,7 @@ class AixClient(_ReadOnlyClient):
         return {
             "external_sku": _aix_sku(record.get("id")),
             "name": _text(record.get("name"), trim=True),
+            "description": _description(record.get("description")),
             "supplier_price": _amount(record.get("price")),
             "currency": "USDT",
             "supplier_stock": stock,
@@ -370,9 +390,14 @@ class AkundingClient(_ReadOnlyClient):
         _currency(record, required=False)
         stock = _stock(record.get("stock"))
         available = _boolean(record.get("available"))
+        description = _description(record.get("description"))
+        features = _description(record.get("features"))
+        if features:
+            description = f"{description}\n\n{features}".strip() if description else features
         return {
             "external_sku": _akunding_sku(record.get("id")),
             "name": _text(record.get("name"), trim=True),
+            "description": description,
             "supplier_price": _amount(record.get("your_price")),
             "currency": "USDT",
             "supplier_stock": stock,
