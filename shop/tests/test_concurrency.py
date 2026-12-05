@@ -5,7 +5,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.db import close_old_connections, connections
+from django.db import connections
 from django.test import TransactionTestCase
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -42,14 +42,16 @@ class ConcurrencyTests(TransactionTestCase):
         barrier = Barrier(len(jobs))
 
         def run(job):
-            # Worker threads get their own connection; always close it so the
-            # test process' main connection is the only one left afterwards.
-            close_old_connections()
+            # Worker threads get their own connection. Close ALL of this
+            # thread's connections afterwards: close_old_connections() would
+            # keep a healthy one open in a thread that is about to die, and
+            # PostgreSQL then refuses to drop the test database.
+            connections.close_all()
             try:
                 barrier.wait(timeout=10)
                 return worker(*job)
             finally:
-                close_old_connections()
+                connections.close_all()
 
         with ThreadPoolExecutor(max_workers=len(jobs)) as executor:
             results = list(executor.map(run, jobs))
