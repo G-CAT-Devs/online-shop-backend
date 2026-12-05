@@ -1,0 +1,363 @@
+# GCAT Shop Backend API
+
+This is the API reference for the frontend team and the Telegram bot team.
+It describes what exists in this repository today. Anything not listed here is
+not implemented yet (see [Not implemented yet](#not-implemented-yet)).
+
+Base URL in development: `http://127.0.0.1:8000`
+Base URL in production: `https://api.shop.gcat.ir` (the deployment decides this;
+ask the infra owner for the exact hostname).
+
+Interactive docs are available in `DEBUG=True`:
+`/` (Swagger UI) and `/redoc/`.
+
+## 1. Conventions
+
+### 1.1 Response envelope
+
+Every JSON API response from `config/renderers.py` is wrapped:
+
+```json
+{
+  "status": true,
+  "message": "The operation was successful",
+  "data": { }
+}
+```
+
+On an error (`status` is `false`), `data` is empty and `errors` carries the
+details:
+
+```json
+{
+  "status": false,
+  "message": "Field username: This field is required.",
+  "data": [],
+  "errors": {"username": ["This field is required."]}
+}
+```
+
+Exceptions: payment callbacks/notifications and Django admin return plain
+responses; do not parse them with this envelope.
+
+### 1.2 Authentication
+
+We use JWT (SimpleJWT). Send the access token on every protected request:
+
+```
+Authorization: Bearer <access_token>
+```
+
+Access tokens expire after `JWT_ACCESS_LIFETIME_MINUTES` (default 60), refresh
+tokens after `JWT_REFRESH_LIFETIME_DAYS` (default 7). Refresh tokens rotate and
+the old one is blacklisted.
+
+HTTP status codes: `401` missing/invalid token, `403` authenticated but not
+allowed (e.g. not staff), `404` not found or not yours, `409` state conflict,
+`429` throttled (`Retry-After` header).
+
+### 1.3 Pagination
+
+List endpoints use `config/pagination.py`:
+
+```json
+{
+  "result_count": 10,
+  "total_pages": 3,
+  "next_page": "http://...?page=2",
+  "previous_page": null,
+  "has_next": true,
+  "has_previous": false,
+  "total_results": 25,
+  "current_page": 1,
+  "results": []
+}
+```
+
+Query parameters: `page`, `page_size` (max 100).
+
+### 1.4 Rate limits
+
+| Scope | Default |
+|---|---|
+| Anonymous | 200/hour |
+| Authenticated | 1000/hour |
+| Login | 5/minute |
+| Register | 5/hour |
+
+## 2. Authentication
+
+### POST `/api/v1/auth/register/`
+
+Body: `username`, `email`, `password`, `password_confirm`, optional
+`first_name`, `last_name`, `profile_image` (multipart).
+Returns `201` with the created user data.
+
+```json
+{
+  "username": "ali",
+  "email": "ali@example.com",
+  "password": "a-strong-password",
+  "password_confirm": "a-strong-password"
+}
+```
+
+### POST `/api/v1/auth/login/`
+
+Body: `username`, `password`.
+
+```json
+{
+  "access": "<jwt>",
+  "refresh": "<jwt>",
+  "user": {"id": 1, "username": "ali", "email": "ali@example.com", "is_staff": false}
+}
+```
+
+### POST `/api/v1/auth/login/refresh/`
+
+Body: `{"refresh": "<refresh token>"}`. Returns a new `access` (and a rotated
+`refresh`).
+
+### POST `/api/v1/auth/logout/`
+
+Authenticated. Body: `{"refresh": "<refresh token>"}`. Blacklists it; `204`.
+Pass only **your own** refresh token.
+
+### Central GCAT login (`auth.gcat.ir`)
+
+Optional OIDC login. It is **not production-ready**: the IdP must first register
+this client and actually enforce PKCE. See `central_auth/README.md`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/auth/central/start/` | Start sign-in (browser navigation) |
+| GET | `/api/v1/auth/central/csrf/` | Get a CSRF token for POSTs |
+| POST | `/api/v1/auth/central/link/start/` | Link to an existing account (Bearer + CSRF) |
+| GET | `/api/v1/auth/central/callback/` | IdP callback (browser) |
+| POST | `/api/v1/auth/central/complete/` | Redeem the login for JWTs (CSRF) |
+
+## 3. Profile
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/v1/accounts/profile/` | Read your profile |
+| PATCH | `/api/v1/accounts/profile/` | Update your profile |
+
+Updatable: `username`, `email`, `first_name`, `last_name`, `profile_image`,
+`password` + `password_confirm` (changing the password also requires
+`current_password`).
+
+## 4. Shop catalog (public)
+
+No token required for the catalog; products from inactive categories or
+inactive products are hidden.
+
+### GET `/api/v1/shop/products/`
+
+Query parameters: `category__slug`, `currency` (`IRT` or `USD`), `kind`
+(`subscription` or `license`), `search`, `ordering` (`name`, `price`,
+`created_at`), `page`, `page_size`.
+
+```json
+{
+  "id": "uuid",
+  "category": "uuid",
+  "name": "Runway Pro 12m",
+  "slug": "aix-runway-pro-12m",
+  "description": "Full supplier description...",
+  "kind": "subscription",
+  "price": "56.25",
+  "currency": "USD",
+  "stock_quantity": 3
+}
+```
+
+`stock_quantity` is what can still be sold. `0` means you cannot order it.
+
+### GET `/api/v1/shop/products/{uuid}/`
+
+One product (same fields).
+
+### GET `/api/v1/shop/categories/`
+
+List categories (`id`, `name`, `slug`, `description`), filter with `search`.
+
+## 5. Orders (authenticated)
+
+### POST `/api/v1/shop/orders/`
+
+Header **required**: `Idempotency-Key` (1-128 visible ASCII characters, unique
+per intended purchase). If a request times out, resend with the **same** key:
+you get the same order back (`200`) instead of a duplicate (`201`).
+
+```json
+{"items": [{"product": "<uuid>", "quantity": 1}]}
+```
+
+The server sets prices from the catalog; never send price, total or status.
+All items in one order must share a currency. Stock is reserved atomically, so
+two buyers cannot oversell the last unit. `409` means the key was reused with a
+different payload; `400` means invalid items, hidden/out-of-stock product.
+
+### GET `/api/v1/shop/orders/`
+
+Your orders only: `id`, `status`, `total_amount`, `currency`, `items`,
+`created_at`, `updated_at`.
+
+Order statuses:
+
+| Status | Meaning |
+|---|---|
+| `pending` | Created, stock reserved, not paid |
+| `payment_pending` | Payment started at the gateway |
+| `paid` | Payment verified |
+| `fulfilled` | Delivered |
+| `cancelled` | Cancelled, stock returned |
+
+### GET `/api/v1/shop/orders/{uuid}/`
+
+One of your orders with its items (`product_name`, `quantity`, `unit_price`,
+`total_price`).
+
+### POST `/api/v1/shop/orders/{uuid}/cancel/`
+
+Only `pending` orders. Restores stock; `409` if payment already started.
+
+## 6. Payments (authenticated to start)
+
+### POST `/api/v1/shop/payments/initiate/`
+
+```json
+{"order_id": "<order uuid>"}
+```
+
+Chooses the gateway by currency: IRT -> ZarinPal, USD -> NOWPayments.
+Response `payment_id`, `order_id`, `provider`, `status`, `amount`, `currency`
+and either `payment_url` (ZarinPal) or `pay_address`, `pay_amount`,
+`pay_currency`, `pay_extra_id` (NOWPayments). `503` when the gateway is not
+configured or the outcome is uncertain (requires reconciliation); `409` when
+the order is not payable.
+
+### GET `/api/v1/shop/payments/zarinpal/callback/`
+
+Called by ZarinPal (`Authority`, `Status`). Never call it yourself.
+
+### POST `/api/v1/shop/payments/nowpayments/ipn/`
+
+NOWPayments IPN webhook; requires a valid `x-nowpayments-sig` HMAC. Never call
+it yourself.
+
+> Gateways are disabled until `SHOP_PAYMENTS_*_ENABLED=True` and real
+> credentials are set. Payments that need manual reconciliation stay in
+> `reconcile` and appear in the staff overview below.
+
+## 7. Wallet (authenticated)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/v1/wallet/` | Your wallet (`balance`, `currency`) |
+| GET | `/api/v1/wallet/transactions/` | Your ledger, paginated |
+| GET | `/api/v1/wallet/staff/` | **Staff**: all wallets |
+| POST | `/api/v1/wallet/staff/{uuid}/adjust/` | **Staff**: change a balance |
+
+Staff adjustment body: `{"amount": "25.00", "kind": "deposit", "note": "top-up"}`.
+`kind`: `deposit`, `withdrawal`, `adjustment`, `purchase`, `refund`. Negative
+amounts withdraw and can never make a balance negative (`400`).
+
+Wallet payment at checkout is **not** wired yet (see below).
+
+## 8. Dashboard (authenticated user)
+
+| Method | Path | Description |
+|---|---|---|
+| GET/POST | `/api/v1/dashboard/tickets/` | Your tickets (create with title, ticket_type, text; multipart for attachments) |
+| GET/PATCH/DELETE | `/api/v1/dashboard/tickets/{uuid}/` | Your ticket |
+| GET/POST | `/api/v1/dashboard/tickets/{uuid}/messages/` | Messages on a ticket |
+| GET/PATCH/DELETE | `/api/v1/dashboard/tickets/messages/{uuid}/` | One message |
+| GET | `/api/v1/dashboard/tickets/attachments/{uuid}/` | Download an attachment (Bearer token required) |
+| GET | `/api/v1/dashboard/notifications/` | Your notifications |
+| GET/POST | `/api/v1/dashboard/feedbacks/` | Your feedback |
+
+## 9. Staff / panel (staff only)
+
+| Method | Path | Description |
+|---|---|---|
+| CRUD | `/api/v1/panel/tickets/` | All tickets |
+| GET/POST | `/api/v1/panel/tickets/{uuid}/messages/` | Staff replies |
+| GET | `/api/v1/panel/tickets/attachments/{uuid}/` | Attachment download (session or Bearer) |
+| CRUD | `/api/v1/panel/notifications/` | Manage notifications |
+| CRUD | `/api/v1/panel/users/` | Manage users (search, filter, `stat_field` grouping) |
+| CRUD | `/api/v1/panel/feedbacks/` | All feedback |
+| CRUD | `/api/v1/panel/discounts/` | Discount codes |
+
+Every panel list supports filters/search/ordering as declared by its filterset.
+
+## 10. Admin shop reports (staff only)
+
+### GET `/api/v1/shop/admin/stats/`
+
+```json
+{
+  "sales": {"paid_orders": 12, "revenue_usd": "340.00", "revenue_irt": "1250000"},
+  "orders_by_status": {"pending": 3, "paid": 12, "cancelled": 1},
+  "top_selling_products": [{"product_name": "Gemini Plus", "provider": "akunding", "units": 5, "revenue": "4.50"}],
+  "catalog": {"products": 67, "active": 20, "in_stock": 14, "low_stock": 2},
+  "payments_requiring_reconciliation": 0
+}
+```
+
+Only `paid`/`fulfilled` orders count as sales.
+
+### GET `/api/v1/shop/admin/stats/daily/?days=30`
+
+Daily paid revenue per currency: `date`, `currency`, `orders`, `revenue`.
+
+### GET `/api/v1/shop/admin/stock/?available=true`
+
+Active products with `stock_quantity`, `committed_quantity`, `available` and
+the last stock adjustment. `500` rows maximum.
+
+Admin UI: `/admin/` has products (with a stock adjustment form), orders,
+inventory movements, wallets and the supplier snapshot tables.
+
+## 11. Telegram bot integration notes
+
+1. Authenticate as the customer: log in with their credentials, or use the
+   central GCAT login once the IdP is ready. Do not store another user's token.
+2. Customers: `GET products`, `POST orders` with a fresh `Idempotency-Key`,
+   `POST payments/initiate`, send the payment link to the user.
+3. Confirm payment by polling `GET orders/{id}` (status becomes `paid` after
+   the gateway callback). Never trust a client-provided "paid".
+4. Admin commands: check `user.is_staff` from `/auth/login/`; staff endpoints
+   return `403` otherwise.
+5. Delivery codes are not exposed by the API yet.
+
+## 12. Frontend integration notes
+
+- Catalog pages need no token; checkout, orders and wallet do.
+- Store JWTs in memory or HttpOnly cookies, never in a URL.
+- Use `Idempotency-Key` per checkout attempt; keep it while retrying.
+- Treat `payment_pending` as unknown until the order becomes `paid`.
+- CSRF: with `CSRF_COOKIE_HTTPONLY=True`, get the token from
+  `/api/v1/auth/central/csrf/` (JSON body) for cookie-based POSTs.
+
+## 13. Not implemented yet
+
+- Paying for an order from the wallet balance (wallet is read/managed by staff only).
+- Delivering supplier codes/accounts to the buyer through the API.
+- Automatic purchase from AIX/Akunding after payment.
+- Discount code application at checkout.
+- Email/phone verification, password reset.
+- Central GCAT login in production (IdP gaps).
+
+## 14. Error examples
+
+```json
+{"status": false, "message": "Authentication credentials were not provided.", "data": [], "errors": {"detail": "Authentication credentials were not provided."}}
+```
+
+Common `detail` values: `Authentication credentials were not provided.`,
+`You do not have permission to perform this action.`, `Not found.`,
+`Idempotency-Key was already used for a different order request.`,
+`Insufficient stock or product unavailable.`

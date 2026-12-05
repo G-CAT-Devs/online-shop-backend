@@ -1,5 +1,7 @@
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .reports import SalesDailyView, SalesOverviewView, StockReportView
 from .views import CategoryViewSet, OrderViewSet, ProductViewSet
 
 app_name = "shop"
@@ -9,4 +11,9 @@ router.register("categories", CategoryViewSet, basename="category")
 router.register("products", ProductViewSet, basename="product")
 router.register("orders", OrderViewSet, basename="order")
 
-urlpatterns = router.urls
+urlpatterns = [
+    path("admin/stats/", SalesOverviewView.as_view(), name="admin-stats"),
+    path("admin/stats/daily/", SalesDailyView.as_view(), name="admin-stats-daily"),
+    path("admin/stock/", StockReportView.as_view(), name="admin-stock"),
+    *router.urls,
+]

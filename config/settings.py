@@ -66,6 +66,7 @@ LOCAL_APPS = [
     "central_auth.apps.CentralAuthConfig",
     "shop_payments.apps.ShopPaymentsConfig",
     "shop_suppliers.apps.ShopSuppliersConfig",
+    "wallet.apps.WalletConfig",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
