@@ -44,12 +44,18 @@ class InventoryBusy(APIException):
     wait = 1
 
 
+# sqlite3 exposes these constants only on newer Python versions; the numeric
+# values are fixed by the SQLite ABI, so keep a fallback for Python 3.10.
+_SQLITE_BUSY = getattr(sqlite3, "SQLITE_BUSY", 5)
+_SQLITE_LOCKED = getattr(sqlite3, "SQLITE_LOCKED", 6)
+
+
 def _sqlite_busy(error):
     cause = error.__cause__
     code = getattr(cause, "sqlite_errorcode", 0) or 0
     return connection.vendor == "sqlite" and (code & 0xFF) in (
-        sqlite3.SQLITE_BUSY,
-        sqlite3.SQLITE_LOCKED,
+        _SQLITE_BUSY,
+        _SQLITE_LOCKED,
     )
 
 

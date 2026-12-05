@@ -149,6 +149,9 @@ class PaymentConcurrencyTests(TransactionTestCase):
                 finally:
                     gate.set()
                 first.result(timeout=5)
+        # Worker threads closed their connections; reset the shared wrapper so
+        # following TestCases on PostgreSQL are not left with a closed one.
+        connections.close_all()
         self.assertEqual(len(calls), 1)
         self.assertEqual(Payment.objects.filter(order=order).count(), 1)
         order.refresh_from_db()

@@ -5,7 +5,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.db import close_old_connections
+from django.db import close_old_connections, connections
 from django.test import TransactionTestCase
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -36,6 +36,8 @@ class ConcurrencyTests(TransactionTestCase):
         barrier = Barrier(len(jobs))
 
         def run(job):
+            # Worker threads get their own connection; always close it so the
+            # test process' main connection is the only one left afterwards.
             close_old_connections()
             try:
                 barrier.wait(timeout=10)
@@ -44,7 +46,11 @@ class ConcurrencyTests(TransactionTestCase):
                 close_old_connections()
 
         with ThreadPoolExecutor(max_workers=len(jobs)) as executor:
-            return list(executor.map(run, jobs))
+            results = list(executor.map(run, jobs))
+        # Worker threads may have closed the shared test connection wrapper;
+        # reset it in the main thread so the next test starts cleanly.
+        connections.close_all()
+        return results
 
     def test_database_failure_rolls_back_order_and_stock(self):
         from django.db import IntegrityError
@@ -139,6 +145,8 @@ class ConcurrencyTests(TransactionTestCase):
 
             from django.db import OperationalError
 
+            busy = getattr(sqlite3, "SQLITE_BUSY", 5) & 0xFF
+            locked = getattr(sqlite3, "SQLITE_LOCKED", 6) & 0xFF
             for attempt in range(10):
                 try:
                     if operation == "pay":
@@ -152,10 +160,7 @@ class ConcurrencyTests(TransactionTestCase):
                         return operation, 0
                 except OperationalError as error:
                     code = getattr(error.__cause__, "sqlite_errorcode", 0) or 0
-                    if (code & 0xFF) not in (
-                        sqlite3.SQLITE_BUSY,
-                        sqlite3.SQLITE_LOCKED,
-                    ) or attempt == 9:
+                    if (code & 0xFF) not in (busy, locked) or attempt == 9:
                         raise
                     time.sleep(0.02 * (2**attempt))
 
