@@ -146,13 +146,12 @@ class ConcurrencyTests(TransactionTestCase):
         def race(operation):
             # SQLite shared-cache test databases may return SQLITE_LOCKED on a
             # simultaneous writer. Retry after the competing transaction commits.
-            import sqlite3
             import time
 
             from django.db import OperationalError
 
-            busy = getattr(sqlite3, "SQLITE_BUSY", 5) & 0xFF
-            locked = getattr(sqlite3, "SQLITE_LOCKED", 6) & 0xFF
+            from shop.services import sqlite_locked_error
+
             for attempt in range(10):
                 try:
                     if operation == "pay":
@@ -165,8 +164,7 @@ class ConcurrencyTests(TransactionTestCase):
                     except Conflict:
                         return operation, 0
                 except OperationalError as error:
-                    code = getattr(error.__cause__, "sqlite_errorcode", 0) or 0
-                    if (code & 0xFF) not in (busy, locked) or attempt == 9:
+                    if not sqlite_locked_error(error) or attempt == 9:
                         raise
                     time.sleep(0.02 * (2**attempt))
 

@@ -50,13 +50,24 @@ _SQLITE_BUSY = getattr(sqlite3, "SQLITE_BUSY", 5)
 _SQLITE_LOCKED = getattr(sqlite3, "SQLITE_LOCKED", 6)
 
 
-def _sqlite_busy(error):
+def sqlite_locked_error(error):
+    """True if a database error means SQLite busy/locked (retryable).
+
+    ``sqlite_errorcode`` exists only on Python 3.11+, so Python 3.10 falls back
+    to the exception class and message SQLite itself produces.
+    """
+    if connection.vendor != "sqlite":
+        return False
     cause = error.__cause__
-    code = getattr(cause, "sqlite_errorcode", 0) or 0
-    return connection.vendor == "sqlite" and (code & 0xFF) in (
-        _SQLITE_BUSY,
-        _SQLITE_LOCKED,
-    )
+    code = getattr(cause, "sqlite_errorcode", None)
+    if code is not None:
+        return (code & 0xFF) in (_SQLITE_BUSY, _SQLITE_LOCKED)
+    message = str(cause or error).lower()
+    return "database is locked" in message or "database table is locked" in message
+
+
+def _sqlite_busy(error):
+    return sqlite_locked_error(error)
 
 
 def idempotency_key_digest(key):
