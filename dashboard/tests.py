@@ -7,18 +7,25 @@ from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient
 
 from panel.Ticketing.models import Attachment, Message, Ticket, TicketType
 
 User = get_user_model()
 
 
-class DashboardTicketSecurityTests(APITestCase):
+class DashboardTicketSecurityTests(TransactionTestCase):
+    """TransactionTestCase: streaming/error responses can close the connection.
+
+    Inside TestCase's atomic wrapper a closed PostgreSQL connection breaks every
+    following test in the class, so these connection-sensitive tests avoid it.
+    """
+
     def setUp(self):
+        self.client = APIClient()
         self.storage_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.storage_dir.cleanup)
         self.settings_override = override_settings(

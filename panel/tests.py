@@ -7,11 +7,11 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from billing.models import DiscountCode
 from panel.Ticketing.models import Attachment, Message, Ticket, TicketType
@@ -171,8 +171,15 @@ class PanelBillingAndTicketingTestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
-class PrivateTicketAttachmentTests(APITestCase):
+class PrivateTicketAttachmentTests(TransactionTestCase):
+    """TransactionTestCase: streaming/error responses can close the connection.
+
+    Inside TestCase's atomic wrapper a closed PostgreSQL connection breaks every
+    following test in the class, so these connection-sensitive tests avoid it.
+    """
+
     def setUp(self):
+        self.client = APIClient()
         self.storage_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.storage_dir.cleanup)
         self.root = Path(self.storage_dir.name)
