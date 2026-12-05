@@ -1,12 +1,11 @@
-"""Publish the backend image to GHCR.
-
-Image: ghcr.io/g-cat-devs/online-shop-backend
-Tags:  the Git commit SHA (used by infra/versions.yaml) and main (convenience).
-
-Only the repository's default branch publishes a deployable image. Other
-branches and pull requests still build it, so a broken Dockerfile is caught
-before merge, but never push.
-"""
+# Publish the backend image to GHCR.
+#
+# Image: ghcr.io/g-cat-devs/online-shop-backend
+# Tags:  the Git commit SHA (used by infra/versions.yaml) and main (convenience).
+#
+# Only the repository's default branch publishes a deployable image. Other
+# branches and pull requests still build it, so a broken Dockerfile is caught
+# before merge, but never push.
 
 name: Publish Docker image
 
