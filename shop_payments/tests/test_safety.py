@@ -92,6 +92,12 @@ class IPNCanonicalizationTests(SimpleTestCase):
 class PaymentConcurrencyTests(TransactionTestCase):
     """Simultaneous initiation must issue at most one external create call."""
 
+    def tearDown(self):
+        # Worker threads close their own connections; make sure the shared
+        # wrapper is reset so later TestCases on PostgreSQL start connected.
+        connections.close_all()
+        super().tearDown()
+
     def test_concurrent_initiation_claims_only_once(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
@@ -149,9 +155,9 @@ class PaymentConcurrencyTests(TransactionTestCase):
                 finally:
                     gate.set()
                 first.result(timeout=5)
-        # Worker threads closed their connections; reset the shared wrapper so
-        # following TestCases on PostgreSQL are not left with a closed one.
-        connections.close_all()
+        # Worker threads closed their connections; the tearDown resets the
+        # shared wrapper so following TestCases on PostgreSQL are not left with
+        # a closed one.
         self.assertEqual(len(calls), 1)
         self.assertEqual(Payment.objects.filter(order=order).count(), 1)
         order.refresh_from_db()

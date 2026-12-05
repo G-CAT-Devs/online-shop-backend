@@ -17,6 +17,12 @@ from shop.services import Conflict, cancel_order, create_order
 class ConcurrencyTests(TransactionTestCase):
     """Use separate connections and real commits, not TestCase's outer transaction."""
 
+    def tearDown(self):
+        # Worker threads closed their own connections; make sure the next test
+        # class gets a fresh, live connection on every backend.
+        connections.close_all()
+        super().tearDown()
+
     def setUp(self):
         User = get_user_model()
         self.user = User.objects.create_user(username="concurrent-buyer")
