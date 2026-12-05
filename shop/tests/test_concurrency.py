@@ -1,10 +1,11 @@
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Barrier
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.db import close_old_connections, connection
+from django.db import close_old_connections
 from django.test import TransactionTestCase
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -45,22 +46,17 @@ class ConcurrencyTests(TransactionTestCase):
         with ThreadPoolExecutor(max_workers=len(jobs)) as executor:
             return list(executor.map(run, jobs))
 
-    def test_deferred_database_failure_rolls_back_order_and_stock(self):
-        if connection.vendor != "sqlite":
-            self.skipTest("The foreign-key commit fault injection uses SQLite PRAGMAs.")
+    def test_database_failure_rolls_back_order_and_stock(self):
         from django.db import IntegrityError
 
+        # An unsaved product with a random primary key violates the FK on INSERT,
+        # deterministically on both SQLite (foreign_keys=ON) and PostgreSQL.
+        missing_product = Product(pk=uuid.uuid4())
         real_create = InventoryMovement.objects.create
 
         def create_invalid_movement(**kwargs):
-            movement = real_create(**kwargs)
-            with connection.cursor() as cursor:
-                cursor.execute("PRAGMA defer_foreign_keys = ON")
-                cursor.execute(
-                    "UPDATE shop_inventorymovement SET product_id = %s WHERE id = %s",
-                    ["a" * 32, movement.pk.hex],
-                )
-            return movement
+            kwargs["product"] = missing_product
+            return real_create(**kwargs)
 
         with patch(
             "shop.services.InventoryMovement.objects.create", side_effect=create_invalid_movement

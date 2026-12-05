@@ -31,18 +31,19 @@ def _get_sync_lock(provider):
 
 
 @sensitive_variables()
-def sync_catalog(provider):
+def sync_catalog(provider, *, require_row_locks=True):
     """Fetch and atomically mirror metadata, never mutate shop Product stock.
 
     This is an operator-invoked function, not an API endpoint or scheduled task.
     A database-issued generation orders overlapping fetches without trusting
     worker clocks. A newer successful sync supersedes older ones even if an
-    older fetch finishes last. A real row-locking database is required.
+    older fetch finishes last. A real row-locking database is required unless
+    the caller explicitly opts out for single-process local development.
     """
     client = CLIENTS.get(provider)
     if client is None:
         raise ValueError("Unsupported supplier.")
-    if not _supports_sync_locks():
+    if require_row_locks and not _supports_sync_locks():
         raise ImproperlyConfigured("Catalog synchronization requires database row locks.")
     if connection.in_atomic_block:
         raise ImproperlyConfigured("Catalog synchronization must not run inside a transaction.")

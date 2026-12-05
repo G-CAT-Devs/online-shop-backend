@@ -272,6 +272,19 @@ ZARINPAL_MERCHANT_ID = env("ZARINPAL_MERCHANT_ID", default=None)
 CALLBACK_URL = env("CALLBACK_URL", default="https://example.com/payment/verify/")
 CANCEL_URL = env("CANCEL_URL", default="https://example.com/payment/cancel/")
 
+# --- Supplier (reseller) credentials and catalog import ---
+# Keys are read from the server-side .env only. They are never sent to a client.
+SHOP_SUPPLIERS_AIX_API_KEY = env("AIX_API_KEY", default=None) or None
+SHOP_SUPPLIERS_AKUNDING_API_KEY = env("AKUNDING_API_KEY", default=None) or None
+# Dedicated Fernet key for delivery secrets; generate with cryptography.fernet.Fernet.
+SHOP_SUPPLIERS_FERNET_KEY = env("SHOP_SUPPLIERS_FERNET_KEY", default=None) or None
+# Markup applied when importing supplier prices (USDT) into the shop catalog.
+SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT = env.int("SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT", default=25)
+# Imported products are inactive until an operator reviews price/stock.
+SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW = env.bool(
+    "SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW", default=True
+)
+
 # Log to stdout/stderr. Do not write rotating log files from multiple workers.
 LOGGING = {
     "version": 1,

@@ -1,6 +1,36 @@
-# Supplier integration — read-only; fulfillment HARD-DISABLED
+# Supplier integration — catalog import enabled; purchasing HARD-DISABLED
 
-This standalone app implements **catalog and balance clients only**. It contains no POST client, no buy endpoint, no webhook, no Celery task, no delivery import, and no operator switch that can enable fulfillment. `fulfill_order_item()` always raises `NotImplementedError`, including for paid orders. The delivery endpoint also always returns 404, including to the owner, until payment-ledger integration is reviewed. It cannot spend a supplier wallet. This is the explicitly requested safe fallback, not a finished supplier-order integration.
+This standalone app implements **catalog and balance clients** plus an operator command that
+imports supplier products into the shop catalog. It contains no POST client, no buy endpoint, no webhook, no Celery task, no delivery import, and no operator switch that can enable fulfillment. `fulfill_order_item()` always raises `NotImplementedError`, including for paid orders. The delivery endpoint also always returns 404, including to the owner, until payment-ledger integration is reviewed. It cannot spend a supplier wallet. This is the explicitly requested safe fallback, not a finished supplier-order integration.
+
+## Importing the catalog (products page)
+
+Add the reseller keys to `.env` (server-side only, never in the frontend):
+
+```env
+AIX_API_KEY=...
+AKUNDING_API_KEY=...
+```
+
+Then run the operator command (read-only GETs at the supplier, no purchases):
+
+```shell
+python manage.py sync_suppliers --provider aix --dry-run   # preview only
+python manage.py sync_suppliers --provider aix             # import, inactive
+python manage.py sync_suppliers --provider akunding
+python manage.py sync_suppliers --provider all --no-review  # activate immediately
+```
+
+Selling price = supplier USDT price × (1 + `SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT`/100).
+Supplier prices and balances are in **USDT**, which is not automatically USD; the
+margin is an explicit business policy, not an FX rate. Supplier stock is
+advisory and is **never** copied into `shop.Product.stock_quantity`: an operator
+sets sellable stock in the admin. Imported products stay inactive by default
+until reviewed. Products are grouped under the `ai-subscriptions` category.
+Re-running updates existing products by slug (`<provider>-<sku>`); supplier
+entries that disappear are marked unavailable in the snapshot table but shop
+products are not deleted automatically.
+
 
 ## Official sources and money
 

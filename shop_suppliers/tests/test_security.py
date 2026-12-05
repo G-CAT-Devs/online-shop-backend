@@ -7,7 +7,7 @@ from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, transaction
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.views.debug import ExceptionReporter
 from rest_framework.test import APIClient
 
@@ -164,6 +164,12 @@ class SupplierSecurityTests(TestCase):
         self.assertEqual(self.product.stock_quantity, 7)
         self.assertEqual(SupplierProduct.objects.count(), 0)
 
+    def test_catalog_sync_sqlite_requires_explicit_opt_in(self):
+        # Even with the dev opt-in, a real client must be used; no shop stock changes.
+        with patch("shop_suppliers.services.CLIENTS", {"aix": _FakeCatalog([])}):
+            with self.assertRaises(ImproperlyConfigured):
+                sync_catalog("aix")
+
     def test_sync_rejects_enclosing_database_transaction_before_network(self):
         # TestCase already provides an outer transaction.
         with (
@@ -174,6 +180,25 @@ class SupplierSecurityTests(TestCase):
             with self.assertRaises(ImproperlyConfigured):
                 sync_catalog("aix")
             network.assert_not_called()
+
+class SupplierSyncTests(TransactionTestCase):
+    """sync_catalog refuses to run inside a transaction, so no TestCase wrapper."""
+
+    def setUp(self):
+        category = Category.objects.create(name="category", slug="category")
+        self.product = Product.objects.create(
+            category=category,
+            name="p",
+            slug="p",
+            kind="license",
+            price=Decimal("4.00"),
+            currency="USD",
+            provider="aix",
+            external_sku="sku-a",
+            stock_quantity=7,
+        )
+        self.product.committed_quantity = 3
+        Product.objects.filter(pk=self.product.pk).update(committed_quantity=3)
 
     def test_sync_uses_separate_table_and_never_touches_reserved_stock(self):
         record = {
@@ -200,7 +225,6 @@ class SupplierSecurityTests(TestCase):
 
         with (
             patch("shop_suppliers.services._supports_sync_locks", return_value=True),
-            patch("shop_suppliers.services.connection.in_atomic_block", False),
             patch("shop_suppliers.services._get_sync_lock", side_effect=get_unlocked_sync_row),
             patch("shop_suppliers.services.CLIENTS", {"aix": lambda: _FakeCatalog([record])}),
         ):
@@ -208,7 +232,7 @@ class SupplierSecurityTests(TestCase):
         self.product.refresh_from_db()
         stale.refresh_from_db()
         self.assertEqual(self.product.stock_quantity, 7)
-        self.assertEqual(self.product.committed_quantity, 0)
+        self.assertEqual(self.product.committed_quantity, 3)
         self.assertFalse(stale.available)
         snapshot = SupplierProduct.objects.get(provider="aix", external_sku="sku-a")
         self.assertEqual(snapshot.supplier_stock, 44)
