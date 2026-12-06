@@ -1,7 +1,7 @@
-# Supplier integration — catalog import enabled; purchasing HARD-DISABLED
+# Supplier integration — catalog import + manual delivery enabled; automatic purchasing HARD-DISABLED
 
 This standalone app implements **catalog and balance clients** plus an operator command that
-imports supplier products into the shop catalog. It contains no POST client, no buy endpoint, no webhook, no Celery task, no delivery import, and no operator switch that can enable fulfillment. `fulfill_order_item()` always raises `NotImplementedError`, including for paid orders. The delivery endpoint also always returns 404, including to the owner, until payment-ledger integration is reviewed. It cannot spend a supplier wallet. This is the explicitly requested safe fallback, not a finished supplier-order integration.
+imports supplier products into the shop catalog. It contains no POST client, no buy endpoint, no webhook, no Celery task, no delivery import, and no operator switch that can enable fulfillment. `fulfill_order_item()` always raises `NotImplementedError`, including for paid orders. Delivery is now **manual-first**: staff record what the supplier issued with `manage.py deliver_order_item`, and the buyer — only the buyer — can read it back. It cannot spend a supplier wallet. This is the explicitly requested safe fallback, not a finished supplier-order integration.
 
 ## Importing the catalog (products page)
 
@@ -97,3 +97,4 @@ python -m django makemigrations shop_suppliers --check --dry-run --settings=shop
 ```
 
 Tests use an in-memory SQLite DB and mocked HTTP; no actual supplier calls, credentials or wallet purchases. SQLite tests do **not** prove PostgreSQL row-locking, payment concurrency or transactional interaction. Catalog sync fails closed on SQLite in normal operation; an isolated unit test simulates support for row locks only to exercise the metadata transformation. Provider contract tests verify documentation-derived formats, not live API behavior.
+
