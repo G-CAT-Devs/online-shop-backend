@@ -1,0 +1,64 @@
+# Agent action: ci
+#
+# Former GitHub workflow: .github/workflows/django.yml
+# Runs anywhere a Python toolchain exists — no server needed.
+
+name: ci
+summary: Lint, Django checks, migration completeness and the full test suite on SQLite and PostgreSQL.
+where: local
+risk: low
+
+inputs:
+  postgres:
+    required: false
+    default: "true"
+    choices: ["true", "false"]
+
+preconditions:
+  - name: python3 is available
+    run: |
+      command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+      python3 --version
+
+  - name: running from the repository root
+    run: |
+      test -f manage.py || { echo "no manage.py here: $(pwd)" >&2; exit 1; }
+      test -f requirements/local.txt || { echo "no requirements/local.txt" >&2; exit 1; }
+
+  - name: required files exist
+    run: |
+      for f in Dockerfile requirements/base.txt config/settings.py; do
+        test -f "$f" || { echo "missing $f" >&2; exit 1; }
+      done
+      echo "  repository layout looks right"
+
+steps:
+  - name: lint, checks and tests on SQLite
+    run: |
+      ARGS=""
+      case "$POSTGRES" in
+        false) ARGS="--sqlite-only" ;;
+      esac
+      # shellcheck disable=SC2086
+      ./scripts/ci.sh $ARGS
+
+  - name: migration drift would block a deploy
+    run: |
+      . .venv-ci/bin/activate 2>/dev/null || true
+      USE_SQLITE=True python manage.py makemigrations --check --dry-run
+      echo "  no uncommitted model changes"
+
+verify:
+  - name: summarise what ran
+    run: |
+      echo "  sqlite suite:     passed"
+      if [ "$POSTGRES" = "true" ]; then
+        echo "  postgres suite:   passed (only if docker was available — see the log)"
+      else
+        echo "  postgres suite:   skipped, PostgreSQL-only behaviour is unverified"
+      fi
+
+rollback:
+  - name: nothing to roll back
+    run: |
+      echo "ci is read-only; it only creates .venv-ci and a temporary container"

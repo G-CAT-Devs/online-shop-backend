@@ -1,1 +1,7 @@
-*.sh text eol=lf
+# Shell scripts and YAML must stay LF so they run correctly on Linux.
+*.sh            text eol=lf
+*.ps1           text eol=crlf
+*.yaml          text eol=lf
+*.yml           text eol=lf
+*.md            text eol=lf
+Dockerfile      text eol=lf
