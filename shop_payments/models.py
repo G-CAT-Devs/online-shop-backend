@@ -11,6 +11,7 @@ class Payment(models.Model):
         ZARINPAL = "zarinpal", "ZarinPal"
         PACKPAY = "packpay", "PackPay"
         NOWPAYMENTS = "nowpayments", "NOWPayments"
+        TELEGRAM_STARS = "telegram_stars", "Telegram Stars"
 
     class Status(models.TextChoices):
         CREATING = "creating", "Creating"

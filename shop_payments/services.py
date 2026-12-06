@@ -314,6 +314,50 @@ def packpay_callback(reference_code):
     return _finish(payment.pk, reference, "packpay_verified", expected_status="verifying")
 
 
+@sensitive_variables("service_token")
+def confirm_telegram_stars(*, payment_id, charge_id, total_amount, currency, service_token):
+    """The bot reports a Stars payment that Telegram already took.
+
+    Trust model: the customer cannot reach this endpoint (it needs the bot
+    service token), and the bot is only a reporter — every number it sends is
+    checked against the frozen quote before the order moves.
+
+    Idempotent on the Telegram charge id: a redelivered update must not
+    double-credit, and the same charge id may never be reused for another payment.
+    """
+    if not isinstance(charge_id, str) or not charge_id or len(charge_id) > 128:
+        raise PaymentError("Invalid charge id.", 400)
+    if currency != "XTR":
+        raise PaymentError("Only XTR payments can be confirmed here.", 400)
+
+    payment = Payment.objects.filter(pk=payment_id, provider=Payment.Provider.TELEGRAM_STARS).first()
+    if payment is None:
+        raise PaymentError("Payment not found.", 404)
+
+    if payment.status == Payment.Status.PAID:
+        _audit(payment, "telegram_stars_replay")
+        return {"status": "paid"}
+
+    # The amount must be exactly what the customer was quoted.
+    try:
+        paid = Decimal(str(total_amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise PaymentError("Invalid amount.", 400) from None
+    if not paid.is_finite() or payment.charge_amount is None:
+        raise PaymentError("Payment has no frozen quote.", 409)
+    if payment.charge_currency != "XTR" or paid != payment.charge_amount:
+        _mark_reconcile(payment.pk, "telegram_stars_amount_mismatch")
+        raise PaymentError("The paid amount does not match the quote.", 409)
+
+    if Payment.objects.filter(
+        provider=Payment.Provider.TELEGRAM_STARS, reference=charge_id
+    ).exclude(pk=payment.pk).exists():
+        _mark_reconcile(payment.pk, "telegram_stars_charge_reused")
+        raise PaymentError("That charge id is already used for another payment.", 409)
+
+    return _finish(payment.pk, charge_id, "telegram_stars_confirmed")
+
+
 def _same_order(payment, data):
     return (
         str(data.get("payment_id")) == payment.provider_payment_id

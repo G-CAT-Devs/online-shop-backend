@@ -70,6 +70,29 @@ def _describe_packpay(payment: Payment, config: dict) -> dict:
     return {"payment_url": gateways.packpay_url(payment, config)}
 
 
+def _create_stars(payment: Payment, config: dict) -> dict:
+    """Stars needs no provider call here.
+
+    The *bot* creates the invoice with its own token and Telegram sends
+    ``pre_checkout_query`` / ``successful_payment`` to the bot, which then calls
+    the confirm endpoint. The backend's job at initiation is only to reserve the
+    order and freeze the star amount, which the quote already did.
+    """
+    return {}
+
+
+def _describe_stars(payment: Payment, config: dict) -> dict:
+    # charge_amount is stored with 4 decimals; a Stars invoice needs a whole
+    # number, so normalise it here rather than making every client do it.
+    amount = payment.charge_amount
+    integral = str(int(amount)) if amount is not None else ""
+    return {
+        "invoice_required": True,
+        "charge_amount": integral,
+        "charge_currency": payment.charge_currency,
+    }
+
+
 GATEWAYS: dict[str, GatewaySpec] = {
     Payment.Provider.ZARINPAL: GatewaySpec(
         name=Payment.Provider.ZARINPAL,
@@ -91,6 +114,15 @@ GATEWAYS: dict[str, GatewaySpec] = {
         config=configuration.nowpayments,
         create=gateways.create_nowpayments,
         describe=_describe_nowpayments,
+    ),
+    Payment.Provider.TELEGRAM_STARS: GatewaySpec(
+        name=Payment.Provider.TELEGRAM_STARS,
+        # Never routed automatically: Stars is only used when the customer picks
+        # it, because the invoice has to be created by the bot.
+        currencies=(),
+        config=configuration.telegram_stars,
+        create=_create_stars,
+        describe=_describe_stars,
     ),
 }
 

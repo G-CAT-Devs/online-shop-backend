@@ -1,5 +1,7 @@
+import hmac
 import uuid
 
+from django.conf import settings
 from django.db import transaction
 from django.http import RawPostDataException
 from django.views.decorators.cache import never_cache
@@ -112,6 +114,49 @@ def packpay_callback(request):
         return Response({"detail": "Invalid callback."}, status=400)
     try:
         result = services.packpay_callback(codes[0])
+    except services.PaymentError as exc:
+        return _error(exc)
+    return Response(result)
+
+
+@transaction.non_atomic_requests
+@never_cache
+@sensitive_post_parameters()
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([permissions.AllowAny])
+@sensitive_variables("service_token", "request", "data")
+def telegram_stars_confirm(request):
+    """Called by the Telegram bot after ``successful_payment``.
+
+    Not a customer endpoint: it requires the bot service token, and every value
+    it reports is checked against the frozen quote by the service.
+    """
+    expected = getattr(settings, "SHOP_BOT_SERVICE_TOKEN", "") or ""
+    provided = request.headers.get("X-Bot-Token", "")
+    if not expected or not provided or not hmac.compare_digest(str(expected), str(provided)):
+        return Response({"detail": "Not authorised."}, status=401)
+
+    data = request.data if isinstance(request.data, dict) else {}
+    if not set(data) <= {"payment_id", "charge_id", "total_amount", "currency"}:
+        return Response({"detail": "Unexpected field."}, status=400)
+    if set(data) - {"currency"} != {"payment_id", "charge_id", "total_amount"}:
+        return Response(
+            {"detail": "payment_id, charge_id and total_amount are required."}, status=400
+        )
+    try:
+        payment_id = uuid.UUID(str(data.get("payment_id")))
+    except (ValueError, TypeError, AttributeError):
+        return Response({"detail": "Invalid payment_id."}, status=400)
+
+    try:
+        result = services.confirm_telegram_stars(
+            payment_id=payment_id,
+            charge_id=data.get("charge_id"),
+            total_amount=data.get("total_amount"),
+            currency=data.get("currency") or "XTR",
+            service_token=expected,
+        )
     except services.PaymentError as exc:
         return _error(exc)
     return Response(result)

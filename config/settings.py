@@ -316,6 +316,16 @@ SHOP_FX_USD_IRT_MARGIN_PERCENT = env("SHOP_FX_USD_IRT_MARGIN_PERCENT", default="
 SHOP_FX_STARS_PER_USD = env("SHOP_FX_STARS_PER_USD", default="75")
 SHOP_FX_STARS_MAX_PER_INVOICE = env.int("SHOP_FX_STARS_MAX_PER_INVOICE", default=10000)
 
+# --- Telegram (Stars payments and ops notifications) ---
+# The bot owns the invoice for a Stars payment, so the backend needs the token
+# only to prove a payment exists; the bot proves its identity with the service
+# token on the confirm endpoint. Neither is ever sent to a client.
+TELEGRAM_SHOP_BOT_TOKEN = env("TELEGRAM_SHOP_BOT_TOKEN", default="")
+SHOP_BOT_SERVICE_TOKEN = env("SHOP_BOT_SERVICE_TOKEN", default="")
+TELEGRAM_OPS_CHAT_ID = env("TELEGRAM_OPS_CHAT_ID", default="")
+TELEGRAM_OPS_TOPIC_ID = env.int("TELEGRAM_OPS_TOPIC_ID", default=0)
+TELEGRAM_OPS_BOT_TOKEN = env("TELEGRAM_OPS_BOT_TOKEN", default="")
+
 # --- Supplier (reseller) credentials and catalog import ---
 # Keys are read from the server-side .env only. They are never sent to a client.
 SHOP_SUPPLIERS_AIX_API_KEY = env("AIX_API_KEY", default=None) or None

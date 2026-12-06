@@ -24,10 +24,19 @@ class RegistryContentsTests(SimpleTestCase):
         for name, spec in registry.GATEWAYS.items():
             with self.subTest(provider=name):
                 self.assertEqual(spec.name, name)
-                self.assertTrue(spec.currencies, "a gateway must declare a currency")
                 self.assertTrue(callable(spec.config))
                 self.assertTrue(callable(spec.create))
                 self.assertTrue(callable(spec.describe))
+
+    def test_only_gateways_that_settle_a_currency_declare_one(self):
+        # Telegram Stars declares none on purpose: the invoice has to be created
+        # by the bot, so it is never chosen automatically from an order currency.
+        self.assertEqual(registry.GATEWAYS[Payment.Provider.TELEGRAM_STARS].currencies, ())
+        for name, spec in registry.GATEWAYS.items():
+            if name == Payment.Provider.TELEGRAM_STARS:
+                continue
+            with self.subTest(provider=name):
+                self.assertTrue(spec.currencies, "a gateway must declare a currency")
 
     def test_provider_names_are_unique(self):
         names = [spec.name for spec in registry.GATEWAYS.values()]

@@ -123,3 +123,23 @@ def packpay():
         "callback_url": callback_url,
         "sandbox": _setting("PACKPAY_SANDBOX") is True,
     }
+
+
+def telegram_stars():
+    """Telegram Stars.
+
+    There is no merchant credential here: the *bot* creates the invoice with its
+    own token, and the backend only needs to know that a bot is configured at all
+    so it can refuse the method instead of offering something unusable.
+    """
+    token = getattr(settings, "TELEGRAM_SHOP_BOT_TOKEN", "") or ""
+    if not isinstance(token, str):
+        raise GatewayNotConfigured
+    # A bot token is "<bot id>:<secret>"; anything else is a placeholder.
+    if not re.fullmatch(r"[0-9]{5,}:[A-Za-z0-9_-]{30,}", token.strip()):
+        raise GatewayNotConfigured
+    service_token = getattr(settings, "SHOP_BOT_SERVICE_TOKEN", "") or ""
+    if len(service_token) < 24:
+        # Without it the bot cannot prove a payment to the backend at all.
+        raise GatewayNotConfigured
+    return {"service_token": service_token}
