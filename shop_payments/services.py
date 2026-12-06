@@ -9,7 +9,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from shop.models import Order
 
-from . import configuration, gateways
+from . import configuration, gateways, registry
 from .models import Payment, PaymentAudit
 
 
@@ -40,9 +40,11 @@ def _money(order):
 
 def _config(provider):
     try:
-        if provider == Payment.Provider.ZARINPAL:
-            return configuration.zarinpal()
-        return configuration.nowpayments()
+        spec = registry.get(provider)
+    except registry.UnknownGateway:
+        raise PaymentError("Payment gateway is unavailable or not configured.", 503) from None
+    try:
+        return spec.config()
     except configuration.GatewayNotConfigured:
         raise PaymentError("Payment gateway is unavailable or not configured.", 503) from None
 
@@ -57,15 +59,7 @@ def _response(payment, config):
         "currency": payment.currency,
     }
     if payment.status == Payment.Status.PENDING:
-        if payment.provider == Payment.Provider.ZARINPAL:
-            result["payment_url"] = gateways.zarinpal_url(payment, config)
-        else:
-            result.update(
-                pay_address=payment.pay_address,
-                pay_extra_id=payment.pay_extra_id,
-                pay_currency=payment.pay_currency,
-                pay_amount=payment.pay_amount,
-            )
+        result.update(registry.get(payment.provider).describe(payment, config))
     return result
 
 
@@ -104,7 +98,10 @@ def initiate(user, order_id):
         if order.status != "pending":
             raise PaymentError("Order is not payable.", 409)
         amount, currency = _money(order)
-        provider = Payment.Provider.ZARINPAL if currency == "IRT" else Payment.Provider.NOWPAYMENTS
+        try:
+            provider = registry.provider_for_currency(currency)
+        except registry.UnknownGateway:
+            raise PaymentError("No gateway can settle this order currency.", 409) from None
         config = _config(provider)  # No reservation or network if disabled/placeholder.
         changed = Order.objects.filter(
             pk=order.pk, user=user, status="pending", total_amount=amount, currency=currency
@@ -118,11 +115,7 @@ def initiate(user, order_id):
 
     # Nothing that can contact a gateway runs while the order lock is held.
     try:
-        details = (
-            gateways.create_zarinpal(payment, config)
-            if provider == Payment.Provider.ZARINPAL
-            else gateways.create_nowpayments(payment, config)
-        )
+        details = registry.get(provider).create(payment, config)
     except gateways.GatewayUncertain:
         _mark_reconcile(payment.pk, "initiation_uncertain", Payment.Status.CREATING)
         raise PaymentError("Gateway outcome uncertain; reconciliation required.", 503) from None

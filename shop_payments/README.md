@@ -2,6 +2,34 @@
 
 **Not production-ready.** This is isolated from the existing billing implementation. It must not be enabled without provider sandbox testing, security review, production database race tests and an operational reconciliation process. Both providers and NOWPayments automatic settlement are **off by default**; missing, malformed, or obvious placeholder configuration refuses the gateway without making a request. Tests never contact a provider. Nothing in this app reads environment variables directly; the host must map environment/secret-manager values into Django settings with proper boolean parsing.
 
+## Adding a payment gateway
+
+A provider is registered in [`registry.py`](registry.py); nothing in `services.py`
+branches on a provider name.
+
+1. **Configuration** — add `SHOP_PAYMENTS_<NAME>_*` settings and a validation
+   function in `configuration.py` that raises `GatewayNotConfigured` for anything
+   missing, malformed or placeholder-like. Fail closed; never guess.
+2. **HTTP client** — add the provider calls to `gateways.py`. Fixed HTTPS hosts,
+   `verify=True`, no redirects, short timeouts, and raise `GatewayUncertain` for
+   any ambiguous outcome. Never log a credential or a raw provider body.
+3. **Register** — add one `GatewaySpec` entry to `GATEWAYS` in `registry.py`
+   with `currencies`, `config`, `create` and `describe`.
+4. **Callback** — provider webhooks are genuinely provider-specific: add a view
+   and URL, and verify the signature before touching any state.
+5. **Tests** — a new `tests/test_<name>.py` covering: success, rejection,
+   replay, amount/payer mismatch, malformed response, timeout, and disabled
+   configuration. `tests/test_registry.py` fails if a `Payment.Provider` choice
+   has no registry entry.
+
+What the registry guarantees for free: order-first locking, the `payment_pending`
+reservation before any HTTP call, the `reconcile` state for uncertain outcomes,
+idempotent success, and the audit trail. A gateway must not reimplement any of it.
+
+Cross-currency charging (paying an IRT-priced order in USDT or Telegram Stars) is
+**not** a gateway concern. `provider_for_currency` deliberately refuses rather
+than guesses; equivalence belongs to the quote layer.
+
 ## Host integration
 
 1. Install `shop.apps.ShopConfig` and `shop_payments.apps.ShopPaymentsConfig`, mount `path('api/v1/shop/payments/', include('shop_payments.urls'))`, and apply migrations. `shop_payments.0001_initial` depends on `shop.0001_initial`. Dependencies: existing Django, Django REST Framework and `requests` (no new package installation by this app).
