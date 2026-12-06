@@ -21,6 +21,21 @@ class GatewayRejected(Exception):
     """
 
 
+def charge_of(payment):
+    """What the customer is actually charged, with its currency.
+
+    An order can be priced in one currency and paid in another (a USD order paid
+    in rial through PackPay, or in Telegram Stars). When a quote was frozen on
+    the payment it wins; otherwise the order value is the charge.
+
+    Every gateway must charge *this*, never ``payment.amount`` directly:
+    ``amount`` stays the authoritative order value for the settlement check.
+    """
+    amount = payment.charge_amount if payment.charge_amount is not None else payment.amount
+    currency = payment.charge_currency or payment.currency
+    return amount, currency
+
+
 def _decimal(value):
     if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
         raise ValueError("invalid amount")
@@ -64,12 +79,15 @@ def _now_base(config):
 @sensitive_variables("config")
 def create_zarinpal(payment, config):
     # Use IRR throughout to avoid inconsistent documented verify units for IRT.
+    charge_amount, charge_currency = charge_of(payment)
+    if charge_currency != "IRT":
+        raise GatewayUncertain
     data = _http(
         requests.post,
         _zarin_base(config) + "/pg/v4/payment/request.json",
         json={
             "merchant_id": config["merchant_id"],
-            "amount": int(payment.amount * 10),
+            "amount": int(charge_amount * 10),
             "currency": "IRR",
             "callback_url": config["callback_url"],
             "description": f"Order {payment.order_id}",
@@ -88,13 +106,16 @@ def create_zarinpal(payment, config):
 
 @sensitive_variables("config")
 def verify_zarinpal(payment, config):
+    charge_amount, charge_currency = charge_of(payment)
+    if charge_currency != "IRT":
+        raise GatewayUncertain
     body = _http(
         requests.post,
         _zarin_base(config) + "/pg/v4/payment/verify.json",
         json={
             "merchant_id": config["merchant_id"],
             "authority": payment.provider_payment_id,
-            "amount": int(payment.amount * 10),
+            "amount": int(charge_amount * 10),
         },
     )
     data = body.get("data")
@@ -112,12 +133,15 @@ def verify_zarinpal(payment, config):
 
 @sensitive_variables("config")
 def create_nowpayments(payment, config):
+    charge_amount, charge_currency = charge_of(payment)
+    if charge_currency != "USD":
+        raise GatewayUncertain
     data = _http(
         requests.post,
         _now_base(config) + "/payment",
         headers={"x-api-key": config["api_key"]},
         json={
-            "price_amount": str(payment.amount),
+            "price_amount": str(charge_amount),
             "price_currency": "usd",
             "pay_currency": config["pay_currency"],
             "order_id": str(payment.order_id),
@@ -136,7 +160,7 @@ def create_nowpayments(payment, config):
         if (
             str(data.get("order_id")) != str(payment.order_id)
             or data.get("price_currency") != "usd"
-            or _decimal(data.get("price_amount")) != payment.amount
+            or _decimal(data.get("price_amount")) != charge_amount
             or pay_currency != config["pay_currency"]
             or pay_amount <= 0
             or not isinstance(address, str)
@@ -264,9 +288,10 @@ def _packpay_call(method, path, config, *, token, **kwargs):
 
 @sensitive_variables("config")
 def create_packpay(payment, config):
-    if payment.currency != "IRT":
+    charge_amount, charge_currency = charge_of(payment)
+    if charge_currency != "IRT":
         raise GatewayUncertain
-    rials = int(payment.amount) * 10
+    rials = int(charge_amount) * 10
     if rials <= 0:
         raise GatewayUncertain
     token = _packpay_token(config)
@@ -324,7 +349,8 @@ def verify_packpay(payment, config):
     """
     if payment.currency != "IRT":
         raise GatewayUncertain
-    expected_rials = int(payment.amount) * 10
+    charge_amount, charge_currency = charge_of(payment)
+    expected_rials = int(charge_amount) * 10
     token = _packpay_token(config)
     status_code, body = _packpay_call(
         requests.post,
@@ -355,6 +381,9 @@ def report_packpay(payment, config):
     A missing reference also answers ``status: 0`` with no transaction data, so
     this is never proof of payment on its own.
     """
+    charge_amount, charge_currency = charge_of(payment)
+    if charge_currency != "IRT":
+        raise GatewayUncertain
     token = _packpay_token(config)
     status_code, body = _packpay_call(
         requests.get,
@@ -365,6 +394,7 @@ def report_packpay(payment, config):
     )
     if status_code != 200 or str(body.get("status")) != "0":
         raise GatewayUncertain
-    if not _packpay_amount_matches(body, int(payment.amount) * 10):
+    if not _packpay_amount_matches(body, int(charge_amount) * 10):
         raise GatewayUncertain
     return body
+

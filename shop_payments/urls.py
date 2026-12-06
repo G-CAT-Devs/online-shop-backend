@@ -4,6 +4,7 @@ from . import views
 
 app_name = "shop_payments"
 urlpatterns = [
+    path("methods/", views.payment_methods, name="methods"),
     path("initiate/", views.initiate, name="initiate"),
     path("packpay/callback/", views.packpay_callback, name="packpay_callback"),
     path("zarinpal/callback/", views.zarinpal_callback, name="zarinpal_callback"),

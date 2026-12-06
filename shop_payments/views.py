@@ -8,7 +8,9 @@ from rest_framework import permissions
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
-from . import configuration, security, services
+from shop.models import Order
+
+from . import configuration, methods, security, services
 from .models import PaymentAudit
 
 
@@ -18,17 +20,54 @@ def _error(exc):
 
 @transaction.non_atomic_requests
 @never_cache
+@api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated])
+def payment_methods(request):
+    """Payment options for one of the caller's own orders.
+
+    Read-only and cheap: no gateway is contacted, no order is reserved. It exists
+    so a client can offer PackPay, crypto and Telegram Stars side by side with
+    the same underlying value.
+    """
+    order_id = request.query_params.get("order_id")
+    if not order_id:
+        return Response({"detail": "order_id is required."}, status=400)
+    try:
+        order_id = uuid.UUID(str(order_id))
+    except (ValueError, TypeError, AttributeError):
+        return Response({"detail": "Invalid order_id."}, status=400)
+
+    order = Order.objects.filter(pk=order_id, user=request.user).first()
+    if order is None:
+        return Response({"detail": "Order not found."}, status=404)
+    if order.status not in ("pending", "payment_pending"):
+        return Response({"detail": "Order is not payable."}, status=409)
+
+    try:
+        data = methods.available_methods(order)
+    except Exception:  # noqa: BLE001 - a rate outage must not 500 the client
+        return Response({"detail": "Payment methods are unavailable right now."}, status=503)
+    return Response(data)
+
+
+@transaction.non_atomic_requests
+@never_cache
 @api_view(["POST"])
 @permission_classes([permissions.IsAuthenticated])
 def initiate(request):
-    if not isinstance(request.data, dict) or set(request.data) != {"order_id"}:
-        return Response({"detail": "Only order_id is accepted."}, status=400)
+    if not isinstance(request.data, dict) or not set(request.data) <= {"order_id", "method"}:
+        return Response({"detail": "Only order_id and method are accepted."}, status=400)
+    if "order_id" not in request.data:
+        return Response({"detail": "order_id is required."}, status=400)
     try:
         order_id = uuid.UUID(str(request.data["order_id"]))
     except (ValueError, TypeError, AttributeError):
         return Response({"detail": "Invalid order_id."}, status=400)
+    method = request.data.get("method")
+    if method is not None and (not isinstance(method, str) or len(method) > 32):
+        return Response({"detail": "Invalid method."}, status=400)
     try:
-        data, created = services.initiate(request.user, order_id)
+        data, created = services.initiate(request.user, order_id, method=method)
     except services.PaymentError as exc:
         return _error(exc)
     return Response(data, status=201 if created else 200)

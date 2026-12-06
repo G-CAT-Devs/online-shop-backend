@@ -304,6 +304,18 @@ SHOP_PAYMENTS_NOWPAYMENTS_AUTO_SETTLE_APPROVED = env.bool(
     "SHOP_PAYMENTS_NOWPAYMENTS_AUTO_SETTLE_APPROVED", default=False
 )
 
+# --- Shop FX / equivalent pricing ---
+# The catalog price is authoritative. These settings only decide how that value
+# is expressed when the customer pays through a gateway with another currency.
+# SHOP_FX_USD_IRT_TOMAN: leave empty to use the live feed; any value here is an
+# explicit operator override and wins over the market.
+SHOP_FX_USD_IRT_TOMAN = env("SHOP_FX_USD_IRT_TOMAN", default="")
+SHOP_FX_USD_IRT_MARGIN_PERCENT = env("SHOP_FX_USD_IRT_MARGIN_PERCENT", default="2")
+# How many Telegram Stars the shop charges per US dollar. Not a market rate:
+# stars cost the customer more than they settle to us.
+SHOP_FX_STARS_PER_USD = env("SHOP_FX_STARS_PER_USD", default="75")
+SHOP_FX_STARS_MAX_PER_INVOICE = env.int("SHOP_FX_STARS_MAX_PER_INVOICE", default=10000)
+
 # --- Supplier (reseller) credentials and catalog import ---
 # Keys are read from the server-side .env only. They are never sent to a client.
 SHOP_SUPPLIERS_AIX_API_KEY = env("AIX_API_KEY", default=None) or None

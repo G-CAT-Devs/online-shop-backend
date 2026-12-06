@@ -5,11 +5,12 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from shop.models import Order
 
-from . import configuration, gateways, registry
+from . import configuration, gateways, quotes, registry
 from .models import Payment, PaymentAudit
 
 
@@ -22,6 +23,36 @@ class PaymentError(Exception):
 
 def _audit(payment, event):
     PaymentAudit.objects.create(payment=payment, event=event)
+
+
+def _method_is_available(method):
+    """A method may only be started when its gateway is actually configured."""
+    from . import methods as methods_module
+
+    try:
+        spec = registry.get(method)
+    except registry.UnknownGateway:
+        if method == "telegram_stars":
+            return methods_module._stars_available()
+        return False
+    try:
+        spec.config()
+    except configuration.GatewayNotConfigured:
+        return False
+    return True
+
+
+def _quote_fields(quote):
+    """The quote columns, empty when the client did not choose a method."""
+    if quote is None:
+        return {}
+    return {
+        "charge_amount": quote.charge_amount,
+        "charge_currency": quote.charge_currency,
+        "quoted_rate": quote.rate,
+        "quoted_at": timezone.now(),
+        "quote_expires_at": quote.expires_at,
+    }
 
 
 def _money(order):
@@ -83,7 +114,16 @@ def _mark_reconcile(payment_id, event, expected_status=None):
 
 
 @sensitive_variables("config")
-def initiate(user, order_id):
+def initiate(user, order_id, method=None):
+    """Start a payment for an order.
+
+    ``method`` is optional so existing clients keep working: without it the
+    gateway is chosen from the order currency (the historical behaviour). With
+    it, the customer picks explicitly and nothing falls back silently.
+
+    Whatever the method, the quote is frozen on the payment *before* the gateway
+    is contacted, so the amount the customer saw is the amount they owe.
+    """
     with transaction.atomic():
         order = Order.objects.select_for_update().filter(pk=order_id, user=user).first()
         if not order:
@@ -98,12 +138,26 @@ def initiate(user, order_id):
         if order.status != "pending":
             raise PaymentError("Order is not payable.", 409)
         amount, currency = _money(order)
-        try:
-            provider = registry.provider_for_currency(currency)
-        except registry.NoGatewayConfigured:
-            raise PaymentError("Payment gateway is unavailable or not configured.", 503) from None
-        except registry.UnknownGateway:
-            raise PaymentError("No gateway can settle this order currency.", 409) from None
+
+        if method is None:
+            try:
+                provider = registry.provider_for_currency(currency)
+            except registry.NoGatewayConfigured:
+                raise PaymentError(
+                    "Payment gateway is unavailable or not configured.", 503
+                ) from None
+            except registry.UnknownGateway:
+                raise PaymentError("No gateway can settle this order currency.", 409) from None
+            quote = None
+        else:
+            provider = method
+            if not _method_is_available(provider):
+                raise PaymentError("That payment method is not available.", 409)
+            try:
+                quote = quotes.quote_for_method(provider, amount, currency)
+            except quotes.QuoteUnavailable as exc:
+                raise PaymentError(f"This payment method is unavailable: {exc}", 409) from None
+
         config = _config(provider)  # No reservation or network if disabled/placeholder.
         changed = Order.objects.filter(
             pk=order.pk, user=user, status="pending", total_amount=amount, currency=currency
@@ -111,7 +165,8 @@ def initiate(user, order_id):
         if changed != 1:
             raise PaymentError("Order is no longer payable.", 409)
         payment = Payment.objects.create(
-            order=order, provider=provider, amount=amount, currency=currency
+            order=order, provider=provider, amount=amount, currency=currency,
+            **_quote_fields(quote),
         )
         _audit(payment, "initiation_reserved")
 

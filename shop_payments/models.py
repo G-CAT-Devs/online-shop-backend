@@ -27,6 +27,16 @@ class Payment(models.Model):
     currency = models.CharField(max_length=3)
     provider_payment_id = models.CharField(max_length=128, null=True, blank=True)
     reference = models.CharField(max_length=128, blank=True, default="")
+    # What the customer is actually charged, which may be a different currency
+    # than the order (for example Telegram Stars for a USD order). `amount` and
+    # `currency` stay the authoritative order value; the settlement check
+    # compares the gateway's report against `charge_amount`.
+    charge_amount = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
+    charge_currency = models.CharField(max_length=3, blank=True, default="")
+    # The rate frozen at quote time, so a later rate move cannot change the bill.
+    quoted_rate = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    quoted_at = models.DateTimeField(null=True, blank=True)
+    quote_expires_at = models.DateTimeField(null=True, blank=True)
     # Only values from the provider create response are stored; never callback input.
     pay_address = models.CharField(max_length=256, blank=True, default="")
     pay_extra_id = models.CharField(max_length=256, blank=True, default="")
