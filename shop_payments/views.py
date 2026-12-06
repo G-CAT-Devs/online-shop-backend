@@ -1,8 +1,8 @@
 import uuid
 
 from django.db import transaction
-from django.views.decorators.cache import never_cache
 from django.http import RawPostDataException
+from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from rest_framework import permissions
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
@@ -50,6 +50,29 @@ def zarinpal_callback(request):
         result = services.zarinpal_callback(
             request.query_params["Authority"], request.query_params["Status"]
         )
+    except services.PaymentError as exc:
+        return _error(exc)
+    return Response(result)
+
+
+@transaction.non_atomic_requests
+@never_cache
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([permissions.AllowAny])
+@sensitive_variables("request")
+def packpay_callback(request):
+    """Bank return for PackPay: GET ?reference_code=...
+
+    Unauthenticated by nature (the bank redirects the customer's browser). The
+    owner, price and currency are read from the stored payment, never from the
+    query string.
+    """
+    codes = request.query_params.getlist("reference_code")
+    if len(codes) != 1:
+        return Response({"detail": "Invalid callback."}, status=400)
+    try:
+        result = services.packpay_callback(codes[0])
     except services.PaymentError as exc:
         return _error(exc)
     return Response(result)

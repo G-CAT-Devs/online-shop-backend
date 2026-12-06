@@ -9,6 +9,7 @@ class Payment(models.Model):
 
     class Provider(models.TextChoices):
         ZARINPAL = "zarinpal", "ZarinPal"
+        PACKPAY = "packpay", "PackPay"
         NOWPAYMENTS = "nowpayments", "NOWPayments"
 
     class Status(models.TextChoices):

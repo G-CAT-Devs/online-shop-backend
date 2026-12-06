@@ -100,6 +100,8 @@ def initiate(user, order_id):
         amount, currency = _money(order)
         try:
             provider = registry.provider_for_currency(currency)
+        except registry.NoGatewayConfigured:
+            raise PaymentError("Payment gateway is unavailable or not configured.", 503) from None
         except registry.UnknownGateway:
             raise PaymentError("No gateway can settle this order currency.", 409) from None
         config = _config(provider)  # No reservation or network if disabled/placeholder.
@@ -193,6 +195,68 @@ def zarinpal_callback(authority, callback_status):
         _mark_reconcile(payment.pk, "zarinpal_verify_uncertain", "verifying")
         raise PaymentError("Verification uncertain; reconciliation required.", 503) from None
     return _finish(payment.pk, reference, "zarinpal_verified", expected_status="verifying")
+
+
+@sensitive_variables("config")
+def packpay_callback(reference_code):
+    """Bank callback for PackPay.
+
+    The callback is unauthenticated: owner, price and currency always come from
+    the stored payment, never from the query string.
+
+    A definitively failed purchase (the provider says so) leaves the payment
+    pending, so the customer can retry the same payment link, exactly like the
+    ZarinPal ``Status=NOK`` path. An ambiguous answer goes to reconciliation.
+    """
+    if not isinstance(reference_code, str) or not reference_code.isdigit():
+        raise PaymentError("Invalid callback.", 400)
+    if len(reference_code) > 64:
+        raise PaymentError("Invalid callback.", 400)
+    payment = Payment.objects.filter(
+        provider=Payment.Provider.PACKPAY, provider_payment_id=reference_code
+    ).first()
+    if not payment:
+        raise PaymentError("Payment not found.", 404)
+    config = _config(Payment.Provider.PACKPAY)
+    with transaction.atomic():
+        order, payment = _lock_pair(payment.pk)
+        if payment.status == Payment.Status.PAID:
+            _audit(payment, "packpay_replay")
+            return {"status": "paid"}
+        if payment.status == "verifying":
+            raise PaymentError("Verification in progress.", 503)
+        if (
+            order.status != "payment_pending"
+            or order.currency != "IRT"
+            or order.total_amount != payment.amount
+        ):
+            payment.status = Payment.Status.RECONCILE
+            payment.save(update_fields=["status", "updated_at"])
+            _audit(payment, "packpay_order_conflict")
+            conflict = True
+        else:
+            payment.status = "verifying"
+            payment.save(update_fields=["status", "updated_at"])
+            _audit(payment, "packpay_verify_started")
+            conflict = False
+    if conflict:
+        raise PaymentError("Order changed; reconciliation required.", 409)
+    try:
+        reference = gateways.verify_packpay(payment, config)
+    except gateways.GatewayRejected:
+        # The bank says the purchase failed and no money moved. Put the payment
+        # back to pending so the customer can try the same link again.
+        with transaction.atomic():
+            _order, payment = _lock_pair(payment.pk)
+            if payment.status == "verifying":
+                payment.status = Payment.Status.PENDING
+                payment.save(update_fields=["status", "updated_at"])
+            _audit(payment, "packpay_verify_rejected")
+        raise PaymentError("پرداخت ناموفق بود؛ می‌توانید دوباره تلاش کنید.", 400) from None
+    except gateways.GatewayUncertain:
+        _mark_reconcile(payment.pk, "packpay_verify_uncertain", "verifying")
+        raise PaymentError("Verification uncertain; reconciliation required.", 503) from None
+    return _finish(payment.pk, reference, "packpay_verified", expected_status="verifying")
 
 
 def _same_order(payment, data):

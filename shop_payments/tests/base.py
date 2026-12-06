@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import requests
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -22,6 +23,12 @@ CALLBACK_URL = "https://merchant.testrealpay.com/api/v1/shop/payments/zarinpal/c
 IPN_URL = "https://merchant.testrealpay.com/api/v1/shop/payments/nowpayments/ipn/"
 IPN_SECRET = "a-long-secure-ipn-secret-for-tests-123"
 AUTHORITY = "A00000000000000000000000000000000001"
+
+PACKPAY_CALLBACK_URL = "https://merchant.testrealpay.com/api/v1/shop/payments/packpay/callback/"
+PACKPAY_CLIENT_ID = "test-client-id"
+PACKPAY_CLIENT_SECRET = "test-client-secret-0123456789"
+PACKPAY_REFRESH_TOKEN = "test-refresh-token"
+PACKPAY_REFERENCE = "1558433324"
 
 
 @override_settings(
@@ -41,6 +48,9 @@ class PaymentIntegrationTestCase(TestCase):
 
     def setUp(self):
         super().setUp()
+        # The PackPay access token is cached; a cached token from another test
+        # would hide the token request under test.
+        cache.clear()
         self.user = get_user_model().objects.create_user(username="payment-owner")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)

@@ -100,3 +100,26 @@ def nowpayments():
         "pay_currency": pay_currency,
         "sandbox": _setting("NOWPAYMENTS_SANDBOX") is True,
     }
+
+
+def packpay():
+    """PackPay (Iranian bank IPG).
+
+    Amounts are sent in **rials**: the shop stores IRT in toman and the caller
+    multiplies by ten exactly once.
+    """
+    if _setting("PACKPAY_ENABLED") is not True:
+        raise GatewayNotConfigured
+    client_id = _credential("PACKPAY_CLIENT_ID", 8)
+    client_secret = _credential("PACKPAY_CLIENT_SECRET", 16)
+    refresh_token = _credential("PACKPAY_REFRESH_TOKEN", 8)
+    if client_secret == refresh_token:
+        raise GatewayNotConfigured
+    callback_url = _callback("PACKPAY_CALLBACK_URL")
+    return {
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "refresh_token": refresh_token,
+        "callback_url": callback_url,
+        "sandbox": _setting("PACKPAY_SANDBOX") is True,
+    }

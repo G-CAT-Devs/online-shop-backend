@@ -35,17 +35,65 @@ class RegistryContentsTests(SimpleTestCase):
 
 
 class CurrencyRoutingTests(SimpleTestCase):
-    def test_irt_routes_to_zarinpal(self):
-        self.assertEqual(
-            registry.provider_for_currency("IRT"), Payment.Provider.ZARINPAL
-        )
+    """Routing only returns a gateway that is actually configured."""
+
+    ZARINPAL = {
+        "SHOP_PAYMENTS_ZARINPAL_ENABLED": True,
+        "SHOP_PAYMENTS_ZARINPAL_MERCHANT_ID": "7aa29d61-273f-4414-b78e-5015c2185420",
+        "SHOP_PAYMENTS_ZARINPAL_CALLBACK_URL": (
+            "https://merchant.testrealpay.com/api/v1/shop/payments/zarinpal/callback/"
+        ),
+    }
+    PACKPAY = {
+        "SHOP_PAYMENTS_PACKPAY_ENABLED": True,
+        "SHOP_PAYMENTS_PACKPAY_CLIENT_ID": "test-client-id",
+        "SHOP_PAYMENTS_PACKPAY_CLIENT_SECRET": "test-client-secret-0123456789",
+        "SHOP_PAYMENTS_PACKPAY_REFRESH_TOKEN": "test-refresh-token",
+        "SHOP_PAYMENTS_PACKPAY_CALLBACK_URL": (
+            "https://merchant.testrealpay.com/api/v1/shop/payments/packpay/callback/"
+        ),
+    }
+    NOWPAYMENTS = {
+        "SHOP_PAYMENTS_NOWPAYMENTS_ENABLED": True,
+        "SHOP_PAYMENTS_NOWPAYMENTS_API_KEY": "np_realistic_test_key_0123456789abcdef",
+        "SHOP_PAYMENTS_NOWPAYMENTS_IPN_SECRET": "a-long-secure-ipn-secret-for-tests-123",
+        "SHOP_PAYMENTS_NOWPAYMENTS_IPN_URL": (
+            "https://merchant.testrealpay.com/api/v1/shop/payments/nowpayments/ipn/"
+        ),
+        "SHOP_PAYMENTS_NOWPAYMENTS_PAY_CURRENCY": "usdttrc20",
+    }
+
+    def test_irt_prefers_zarinpal_while_both_are_configured(self):
+        with self.settings(**self.ZARINPAL, **self.PACKPAY):
+            self.assertEqual(
+                registry.provider_for_currency("IRT"), Payment.Provider.ZARINPAL
+            )
+
+    def test_irt_falls_back_to_packpay_when_zarinpal_is_disabled(self):
+        with self.settings(
+            SHOP_PAYMENTS_ZARINPAL_ENABLED=False,
+            **self.PACKPAY,
+        ):
+            self.assertEqual(registry.provider_for_currency("IRT"), Payment.Provider.PACKPAY)
 
     def test_usd_routes_to_nowpayments(self):
-        self.assertEqual(
-            registry.provider_for_currency("USD"), Payment.Provider.NOWPAYMENTS
-        )
+        with self.settings(**self.NOWPAYMENTS):
+            self.assertEqual(
+                registry.provider_for_currency("USD"), Payment.Provider.NOWPAYMENTS
+            )
 
-    def test_unsupported_currency_is_an_error_not_a_guess(self):
+    def test_a_supported_but_unconfigured_currency_is_not_configured(self):
+        with self.settings(SHOP_PAYMENTS_ZARINPAL_ENABLED=False,
+                           SHOP_PAYMENTS_PACKPAY_ENABLED=False,
+                           SHOP_PAYMENTS_NOWPAYMENTS_ENABLED=False):
+            for currency in ("IRT", "USD"):
+                with self.subTest(currency=currency):
+                    # A gateway exists for it, so this is "not configured" (503),
+                    # not "unsupported" (404/409).
+                    with self.assertRaises(registry.NoGatewayConfigured):
+                        registry.provider_for_currency(currency)
+
+    def test_unsupported_currency_is_an_error(self):
         # Cross-currency charging belongs to the quote layer; routing must never
         # silently pick a gateway that cannot settle the order.
         for currency in ("EUR", "", None):

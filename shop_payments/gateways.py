@@ -1,5 +1,6 @@
 """Provider HTTP calls only. No raw payloads, headers or exceptions are logged."""
 
+import hashlib
 import re
 from decimal import Decimal, InvalidOperation
 
@@ -9,6 +10,15 @@ from django.views.decorators.debug import sensitive_variables
 
 class GatewayUncertain(Exception):
     """The provider may have processed the call; never automatically create another."""
+
+
+class GatewayRejected(Exception):
+    """The provider definitively refused the request: no money moved.
+
+    Only raise this when the provider's own answer proves nothing happened, for
+    example an explicit "purchase failed" code. Anything ambiguous is
+    :class:`GatewayUncertain`.
+    """
 
 
 def _decimal(value):
@@ -158,3 +168,203 @@ def get_nowpayments(payment, config):
 
 def zarinpal_url(payment, config):
     return _zarin_base(config) + "/pg/StartPay/" + payment.provider_payment_id
+
+
+# --- PackPay -----------------------------------------------------------------
+# Iranian bank IPG. OAuth2 refresh-token flow, then a purchase that returns a
+# reference code, then a redirect to the bank, then verify.
+#
+# Amounts are RIALS: the shop stores IRT in toman and the caller multiplies by
+# ten exactly once.
+
+PACKPAY_HOST = "https://dashboard.packpay.ir"
+
+
+def _pack_base(config):
+    return PACKPAY_HOST
+
+
+def _packpay_token(config):
+    """Access token for PackPay, cached until shortly before it expires.
+
+    The provider returns the same refresh token it was given. If that ever
+    changes, the stored one is stale: fail closed and make the operator update
+    it, rather than silently breaking every payment later.
+    """
+    from django.core.cache import cache
+
+    identity = hashlib.sha256(
+        (config["client_id"] + "\x00" + config["refresh_token"]).encode()
+    ).hexdigest()[:24]
+    cache_key = "shop_payments:packpay:token:" + identity
+    cached = cache.get(cache_key)
+    if isinstance(cached, str) and cached:
+        return cached
+
+    url = _pack_base(config) + "/oauth/token"
+    try:
+        response = requests.post(
+            url,
+            params={"grant_type": "refresh_token", "refresh_token": config["refresh_token"]},
+            auth=(config["client_id"], config["client_secret"]),
+            timeout=(3.05, 8),
+            verify=True,
+            allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise GatewayUncertain
+        body = response.json()
+    except (requests.RequestException, ValueError):
+        raise GatewayUncertain from None
+    if not isinstance(body, dict):
+        raise GatewayUncertain
+    token = body.get("access_token")
+    expires_in = body.get("expires_in")
+    if not isinstance(token, str) or not token or len(token) > 512:
+        raise GatewayUncertain
+    if body.get("refresh_token") not in (None, config["refresh_token"]):
+        # A rotated refresh token would silently invalidate the configured one.
+        raise GatewayUncertain
+    try:
+        lifetime = max(60, int(expires_in) - 120)
+    except (TypeError, ValueError):
+        lifetime = 300
+    cache.set(cache_key, token, lifetime)
+    return token
+
+
+@sensitive_variables("config")
+def _packpay_call(method, path, config, *, token, **kwargs):
+    """One PackPay request. Returns (http_status, parsed_body)."""
+    headers = {"accept": "application/json"}
+    if token:
+        headers["authorization"] = "Bearer " + token
+    try:
+        response = method(
+            _pack_base(config) + path,
+            headers=headers,
+            timeout=(3.05, 8),
+            verify=True,
+            allow_redirects=False,
+            **kwargs,
+        )
+    except requests.RequestException:
+        raise GatewayUncertain from None
+    if response.status_code in (401, 403):
+        # Token trouble: an operator must look, never a silent retry.
+        raise GatewayUncertain
+    try:
+        body = response.json()
+    except ValueError:
+        raise GatewayUncertain from None
+    if not isinstance(body, dict):
+        raise GatewayUncertain
+    return response.status_code, body
+
+
+@sensitive_variables("config")
+def create_packpay(payment, config):
+    if payment.currency != "IRT":
+        raise GatewayUncertain
+    rials = int(payment.amount) * 10
+    if rials <= 0:
+        raise GatewayUncertain
+    token = _packpay_token(config)
+    status_code, body = _packpay_call(
+        requests.post,
+        "/developers/bank/api/v2/purchase",
+        config,
+        token=token,
+        params={
+            "amount": rials,
+            "callback_url": config["callback_url"],
+        },
+    )
+    reference = body.get("reference_code")
+    if (
+        status_code != 200
+        or str(body.get("status")) != "0"
+        or isinstance(reference, bool)
+        or not isinstance(reference, (str, int))
+        or not re.fullmatch(r"[0-9]{1,32}", str(reference))
+    ):
+        raise GatewayUncertain
+    return {"provider_payment_id": str(reference)}
+
+
+def packpay_url(payment, config):
+    return _pack_base(config) + "/bank/purchase/send?RefId=" + payment.provider_payment_id
+
+
+def _packpay_amount_matches(body, expected_rials):
+    """Cross-check an amount if the provider includes one. Unknown field -> True.
+
+    The success payload has not been observed, so only fields that are present
+    and numeric are compared; a mismatch is a hard failure, never a guess.
+    """
+    for field in ("amount", "price", "total", "total_amount"):
+        value = body.get(field)
+        if value is None:
+            continue
+        try:
+            if int(Decimal(str(value))) != expected_rials:
+                return False
+        except (InvalidOperation, ValueError, TypeError):
+            return False
+    return True
+
+
+@sensitive_variables("config")
+def verify_packpay(payment, config):
+    """Confirm the purchase. Returns the provider reference.
+
+    Raises :class:`GatewayRejected` when the provider explicitly says the
+    purchase did not succeed (money did not move), and
+    :class:`GatewayUncertain` for anything else.
+    """
+    if payment.currency != "IRT":
+        raise GatewayUncertain
+    expected_rials = int(payment.amount) * 10
+    token = _packpay_token(config)
+    status_code, body = _packpay_call(
+        requests.post,
+        "/developers/bank/api/v2/purchase/verify",
+        config,
+        token=token,
+        params={"reference_code": payment.provider_payment_id},
+    )
+    code = str(body.get("status", ""))
+    if status_code == 200 and code == "0":
+        if not _packpay_amount_matches(body, expected_rials):
+            raise GatewayUncertain
+        reference = body.get("ref_id") or body.get("reference_code") or payment.provider_payment_id
+        reference = str(reference)
+        if not re.fullmatch(r"[0-9A-Za-z]{1,128}", reference):
+            raise GatewayUncertain
+        return reference
+    if code.startswith("SVC") or code in {"400", "404"}:
+        # e.g. {"status":"SVC110","message":"خرید ناموفق بود"}
+        raise GatewayRejected(body.get("message") or "purchase failed")
+    raise GatewayUncertain
+
+
+@sensitive_variables("config")
+def report_packpay(payment, config):
+    """Read-only purchase report, used only as a cross-check.
+
+    A missing reference also answers ``status: 0`` with no transaction data, so
+    this is never proof of payment on its own.
+    """
+    token = _packpay_token(config)
+    status_code, body = _packpay_call(
+        requests.get,
+        "/developers/bank/api/v2/purchase",
+        config,
+        token=token,
+        params={"reference_code": payment.provider_payment_id},
+    )
+    if status_code != 200 or str(body.get("status")) != "0":
+        raise GatewayUncertain
+    if not _packpay_amount_matches(body, int(payment.amount) * 10):
+        raise GatewayUncertain
+    return body

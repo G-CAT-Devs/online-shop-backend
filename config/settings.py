@@ -273,6 +273,37 @@ ZARINPAL_MERCHANT_ID = env("ZARINPAL_MERCHANT_ID", default=None)
 CALLBACK_URL = env("CALLBACK_URL", default="https://example.com/payment/verify/")
 CANCEL_URL = env("CANCEL_URL", default="https://example.com/payment/cancel/")
 
+# --- Shop payments (shop_payments app) ---
+# configuration.py reads these with getattr(settings, ...), so they must be
+# mapped here or every gateway reports "not configured" even with a real .env.
+# A gateway stays off unless its *_ENABLED is literally True AND its credentials
+# are real; missing or placeholder values are refused before any HTTP call.
+SHOP_PAYMENTS_ZARINPAL_ENABLED = env.bool("SHOP_PAYMENTS_ZARINPAL_ENABLED", default=False)
+SHOP_PAYMENTS_ZARINPAL_MERCHANT_ID = env("SHOP_PAYMENTS_ZARINPAL_MERCHANT_ID", default="")
+SHOP_PAYMENTS_ZARINPAL_CALLBACK_URL = env("SHOP_PAYMENTS_ZARINPAL_CALLBACK_URL", default="")
+SHOP_PAYMENTS_ZARINPAL_SANDBOX = env.bool("SHOP_PAYMENTS_ZARINPAL_SANDBOX", default=False)
+
+SHOP_PAYMENTS_PACKPAY_ENABLED = env.bool("SHOP_PAYMENTS_PACKPAY_ENABLED", default=False)
+SHOP_PAYMENTS_PACKPAY_CLIENT_ID = env("SHOP_PAYMENTS_PACKPAY_CLIENT_ID", default="")
+SHOP_PAYMENTS_PACKPAY_CLIENT_SECRET = env("SHOP_PAYMENTS_PACKPAY_CLIENT_SECRET", default="")
+SHOP_PAYMENTS_PACKPAY_REFRESH_TOKEN = env("SHOP_PAYMENTS_PACKPAY_REFRESH_TOKEN", default="")
+SHOP_PAYMENTS_PACKPAY_CALLBACK_URL = env("SHOP_PAYMENTS_PACKPAY_CALLBACK_URL", default="")
+SHOP_PAYMENTS_PACKPAY_SANDBOX = env.bool("SHOP_PAYMENTS_PACKPAY_SANDBOX", default=False)
+
+SHOP_PAYMENTS_NOWPAYMENTS_ENABLED = env.bool("SHOP_PAYMENTS_NOWPAYMENTS_ENABLED", default=False)
+SHOP_PAYMENTS_NOWPAYMENTS_API_KEY = env("SHOP_PAYMENTS_NOWPAYMENTS_API_KEY", default="")
+SHOP_PAYMENTS_NOWPAYMENTS_IPN_SECRET = env("SHOP_PAYMENTS_NOWPAYMENTS_IPN_SECRET", default="")
+SHOP_PAYMENTS_NOWPAYMENTS_IPN_URL = env("SHOP_PAYMENTS_NOWPAYMENTS_IPN_URL", default="")
+SHOP_PAYMENTS_NOWPAYMENTS_PAY_CURRENCY = env(
+    "SHOP_PAYMENTS_NOWPAYMENTS_PAY_CURRENCY", default="usdttrc20"
+)
+SHOP_PAYMENTS_NOWPAYMENTS_SANDBOX = env.bool(
+    "SHOP_PAYMENTS_NOWPAYMENTS_SANDBOX", default=False
+)
+SHOP_PAYMENTS_NOWPAYMENTS_AUTO_SETTLE_APPROVED = env.bool(
+    "SHOP_PAYMENTS_NOWPAYMENTS_AUTO_SETTLE_APPROVED", default=False
+)
+
 # --- Supplier (reseller) credentials and catalog import ---
 # Keys are read from the server-side .env only. They are never sent to a client.
 SHOP_SUPPLIERS_AIX_API_KEY = env("AIX_API_KEY", default=None) or None
@@ -316,3 +347,4 @@ if env.bool("TRUST_PROXY_HTTPS", default=False):
 SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_HTTPONLY = True
 X_FRAME_OPTIONS = "DENY"
+

@@ -37,6 +37,10 @@ class UnknownGateway(Exception):
     """Raised when a provider or a currency has no registered gateway."""
 
 
+class NoGatewayConfigured(Exception):
+    """A gateway exists for this currency, but none of them is configured."""
+
+
 @dataclass(frozen=True)
 class GatewaySpec:
     """Everything the payment state machine needs to know about a provider."""
@@ -62,6 +66,10 @@ def _describe_nowpayments(payment: Payment, config: dict) -> dict:
     }
 
 
+def _describe_packpay(payment: Payment, config: dict) -> dict:
+    return {"payment_url": gateways.packpay_url(payment, config)}
+
+
 GATEWAYS: dict[str, GatewaySpec] = {
     Payment.Provider.ZARINPAL: GatewaySpec(
         name=Payment.Provider.ZARINPAL,
@@ -69,6 +77,13 @@ GATEWAYS: dict[str, GatewaySpec] = {
         config=configuration.zarinpal,
         create=gateways.create_zarinpal,
         describe=_describe_zarinpal,
+    ),
+    Payment.Provider.PACKPAY: GatewaySpec(
+        name=Payment.Provider.PACKPAY,
+        currencies=("IRT",),
+        config=configuration.packpay,
+        create=gateways.create_packpay,
+        describe=_describe_packpay,
     ),
     Payment.Provider.NOWPAYMENTS: GatewaySpec(
         name=Payment.Provider.NOWPAYMENTS,
@@ -89,15 +104,32 @@ def get(provider: str) -> GatewaySpec:
 
 
 def provider_for_currency(currency: str) -> str:
-    """The provider that settles ``currency`` natively.
+    """The first *configured* provider that settles ``currency`` natively.
 
-    Deliberately does not guess: an unsupported currency is an error, not a
-    silent conversion. Cross-currency charging belongs to the quote layer.
+    Deliberately does not guess or convert: an unsupported currency is an error,
+    not a silent exchange. Cross-currency charging belongs to the quote layer.
+
+    Registry order is the preference order while the client cannot choose yet
+    (ZarinPal, PackPay, NOWPayments). Once the methods endpoint exists, the
+    client picks explicitly and this becomes the default only.
+
+    Raises :class:`NoGatewayConfigured` when the currency is supported but no
+    gateway for it is configured, and :class:`UnknownGateway` when no gateway
+    can settle the currency at all.
     """
+    supported = False
     for spec in GATEWAYS.values():
-        if currency in spec.currencies:
-            return spec.name
-    raise UnknownGateway(f"No gateway registered for currency {currency!r}.")
+        if currency not in spec.currencies:
+            continue
+        supported = True
+        try:
+            spec.config()
+        except configuration.GatewayNotConfigured:
+            continue
+        return spec.name
+    if supported:
+        raise NoGatewayConfigured(f"No gateway is configured for currency {currency!r}.")
+    raise UnknownGateway(f"No gateway can settle currency {currency!r}.")
 
 
 def providers() -> tuple[str, ...]:
@@ -107,6 +139,7 @@ def providers() -> tuple[str, ...]:
 __all__ = [
     "GATEWAYS",
     "GatewaySpec",
+    "NoGatewayConfigured",
     "UnknownGateway",
     "get",
     "provider_for_currency",
