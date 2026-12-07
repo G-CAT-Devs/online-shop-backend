@@ -331,7 +331,64 @@ inventory movements, wallets and the supplier snapshot tables.
    the gateway callback). Never trust a client-provided "paid".
 4. Admin commands: check `user.is_staff` from `/auth/login/`; staff endpoints
    return `403` otherwise.
-5. Delivery codes are not exposed by the API yet.
+5. Delivery: once an order item is delivered, the owner reads its codes at
+   `GET /api/v1/shop/suppliers/items/{order_item_id}/delivery/`. See section 15.
+
+### Choosing a payment method
+
+`GET /api/v1/shop/payments/methods/?order_id={uuid}` returns every way that
+order can be paid with the equivalent amount in each method's own currency, so
+the bot can show them side by side:
+
+```json
+{
+  "order_id": "...", "total_amount": "10.00", "currency": "USD",
+  "methods": [
+    {"method": "packpay", "label": "پرداخت ریالی", "enabled": true,
+     "charge_amount": "3000000", "charge_currency": "IRT"},
+    {"method": "nowpayments", "enabled": true,
+     "charge_amount": "10.00", "charge_currency": "USD"},
+    {"method": "telegram_stars", "enabled": true,
+     "charge_amount": "750", "charge_currency": "XTR"},
+    {"method": "zarinpal", "enabled": false, "reason": "not_configured"}
+  ]
+}
+```
+
+Pass the chosen one to initiate:
+
+```json
+{"order_id": "<order uuid>", "method": "packpay"}
+```
+
+Omitting `method` keeps the old behaviour (gateway chosen from the currency).
+An unavailable method answers `409`; it is never swapped for another one.
+
+### Telegram Stars
+
+Stars cannot be created server-side: the **bot** owns the invoice. The flow is
+
+1. `POST payments/initiate/ {"order_id": ..., "method": "telegram_stars"}` —
+   the order is reserved and the star amount frozen. The response carries
+   `invoice_required: true`, `charge_amount` (whole stars) and `charge_currency`
+   `"XTR"`. No gateway is contacted.
+2. The bot calls `createInvoiceLink` with `currency="XTR"`, `provider_token=""`,
+   **exactly one** `LabeledPrice` whose amount is `charge_amount`, and
+   `payload` = `payment_id`.
+3. Answer `pre_checkout_query` immediately (Telegram allows 10 seconds).
+4. On `successful_payment`, tell the backend:
+
+```http
+POST /api/v1/shop/payments/telegram/stars/confirm/
+X-Bot-Token: <SHOP_BOT_SERVICE_TOKEN>
+
+{"payment_id": "...", "charge_id": "<telegram_payment_charge_id>",
+ "total_amount": "750", "currency": "XTR"}
+```
+
+This endpoint takes the **bot service token**, never a customer JWT. The amount
+and currency must match the frozen quote; anything else is reconciled, never
+paid. It is idempotent on `charge_id`.
 
 ## 12. Frontend integration notes
 
@@ -345,11 +402,44 @@ inventory movements, wallets and the supplier snapshot tables.
 ## 13. Not implemented yet
 
 - Paying for an order from the wallet balance (wallet is read/managed by staff only).
-- Delivering supplier codes/accounts to the buyer through the API.
-- Automatic purchase from AIX/Akunding after payment.
+- Automatic purchase from AIX/Akunding after payment. Delivery is **manual**:
+  staff record it with `manage.py deliver_order_item` (see section 15).
 - Discount code application at checkout.
 - Email/phone verification, password reset.
 - Central GCAT login in production (IdP gaps).
+
+## 15. Delivery to the buyer
+
+Delivery is recorded by staff and read by the buyer. Nothing is auto-purchased
+from a supplier yet.
+
+### Staff: record a delivery
+
+```bash
+python manage.py deliver_order_item --item <order_item_uuid> \
+  --code "user: someone@example.com" --code "pass: ..."
+```
+
+The command refuses an item whose order the **payment ledger** does not confirm
+as paid (`order.status` alone is not proof). Codes are encrypted before storage
+and are never written to a log.
+
+### Buyer: read it
+
+`GET /api/v1/shop/suppliers/items/{order_item_id}/delivery/` (authenticated,
+owner only)
+
+```json
+{"order_item": "...", "codes": ["user: ...", "pass: ..."], "delivered": true}
+```
+
+- `404` for a stranger, a staff account, an unpaid order and a nonexistent item —
+  all the same answer on purpose.
+- `503` only when the stored ciphertext cannot be read; contact support.
+- When every item of an order is delivered, the order becomes `fulfilled`.
+
+`GET /api/v1/shop/orders/{uuid}/` lists the `items[]` with their `id`; that id is
+what the delivery endpoint takes.
 
 ## 14. Error examples
 
