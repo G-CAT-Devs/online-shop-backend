@@ -1,5 +1,6 @@
 """Order-first locking, conservative financial state transitions, and reconciliation."""
 
+import logging
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -12,6 +13,8 @@ from shop.models import Order
 
 from . import configuration, gateways, quotes, registry
 from .models import Payment, PaymentAudit
+
+logger = logging.getLogger(__name__)
 
 
 class PaymentError(Exception):
@@ -475,4 +478,30 @@ def _finish(payment_id, reference, event, expected_status=None):
             payment.save(update_fields=["reference", "status", "updated_at"])
     if conflict:
         raise PaymentError("Verified payment requires reconciliation.", 409)
+    _after_paid(payment_id)
     return {"status": "paid"}
+
+
+def _after_paid(payment_id):
+    """Run automatic delivery once the order is definitively paid.
+
+    Deliberately isolated: a delivery problem must never make a successful
+    payment look like a failure to the customer. The order is already paid by
+    the time this runs, and every failure path inside raises nothing — it records
+    a review state and alerts a human instead.
+    """
+    try:
+        from shop.models import Order
+
+        order_id = Payment.objects.values_list("order_id", flat=True).get(pk=payment_id)
+        order = Order.objects.filter(pk=order_id).first()
+        if order is None or order.status != "paid":
+            return
+        from shop_suppliers.auto_delivery import deliver_paid_order
+
+        summary = deliver_paid_order(order)
+        if any(summary.values()):
+            logger.info("auto-delivery for order %s: %s", order_id, summary)
+    except Exception:  # noqa: BLE001 - never break the payment response
+        logger.exception("auto-delivery could not run for payment %s", payment_id)
+

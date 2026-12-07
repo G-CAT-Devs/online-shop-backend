@@ -56,7 +56,9 @@ class Fulfillment(models.Model):
 
     class Status(models.TextChoices):
         CREATED = "created", "Created"
+        PURCHASING = "purchasing", "Purchasing at the supplier"
         DELIVERED = "delivered", "Delivered"
+        REVIEW = "review", "Needs a human"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     order_item = models.OneToOneField(

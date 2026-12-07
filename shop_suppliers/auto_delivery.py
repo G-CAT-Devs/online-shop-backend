@@ -1,33 +1,46 @@
 """Automatic delivery: buy from the supplier the moment an order is paid.
 
-This spends real money, so every rule here exists to make a double purchase
-impossible and a silent failure impossible.
+Two suppliers, two documented contracts, one rule set. This spends real money,
+so every guard here exists to make a double purchase impossible and a silent
+failure impossible.
 
-Flow for a paid order:
+Akunding — https://akunding.shop/api/docs
+    POST /v1/orders
+        Authorization: Bearer ak_...
+        X-Idempotency-Key: <required>
+        {"product_id": 103, "quantity": 1}
+    ->  200 {"id": 2, "status": "delivered", "items": ["CODE"], "charged": 0.30}
+    `status: "paid"` with empty `items` means the purchase succeeded and the codes
+    are still being produced: poll `/v1/orders/{id}`. Never buy again.
+    402 = balance too low. The same idempotency key is safe to reuse.
 
-    for each item without a stored delivery:
-        lock the Fulfillment row
-        skip if it is already delivered or currently purchasing (a lease)
-        mark purchasing, persist the idempotency key
-        POST the supplier order OUTSIDE the lock
-        store the codes encrypted, mark delivered
-        on any doubt: mark review and alert a human — never retry by itself
+AIX — https://aixstorex.com/account/api/docs
+    POST /order
+        Authorization: Bearer aix_live_...
+        {"request_id": "<uuid>", "product_id": "...", "quantity": 1, "max_total": "5.00"}
+    ->  201 new, 200 replay of the same request_id
+    409 PRICE_CHANGED / 409 OUT_OF_STOCK / 402 INSUFFICIENT_BALANCE never charge.
+    A timeout does NOT mean failure: recover with GET /order?request_id=...
 
 Rules that must not be relaxed:
 
-1. **Exactly one purchase per item.** The idempotency key is persisted before the
-   external call and reused on any retry, so the supplier de-duplicates.
-2. **Never retry an unknown outcome.** A timeout may have bought the item. It goes
-   to ``review`` and a human reconciles with the supplier.
-3. **Balance and stock are checked first.** A purchase that cannot be afforded is
-   not attempted; the order stays ``paid`` and a human is told.
-4. **Only the buyer ever reads a code**, and only through the delivery endpoint.
+1. **Exactly one purchase per item.** The key (and for AIX the request_id) is
+   persisted before the external call and reused afterwards.
+2. **Never retry an unknown outcome by itself.** It goes to ``review`` and a human
+   is alerted.
+3. **The price guard is ours, never the customer's.** AIX ``max_total`` is derived
+   from the supplier snapshot plus a margin, so a price jump cannot drain the
+   wallet.
+4. **Balance and stock are checked first.** A purchase that cannot be afforded is
+   not attempted.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import ssl
+import time
 
 from django.conf import settings
 from django.db import transaction
@@ -40,47 +53,49 @@ from .models import EncryptedDelivery, Fulfillment, SupplierProduct
 
 logger = logging.getLogger(__name__)
 
-AKUNDING_BASE = "https://akunding.shop/api"
-AKUNDING_PRODUCTS = AKUNDING_BASE + "/v1/products"
-AKUNDING_ORDERS = AKUNDING_BASE + "/v1/orders"
-AKUNDING_ME = AKUNDING_BASE + "/v1/me"
+AKUNDING_API = "https://akunding.shop/api"
+AIX_API = "https://api.aixstorex.com/api"
 
 CONNECT_TIMEOUT = 3.0
 READ_TIMEOUT = 20.0
 MAX_BODY = 262144
-
-
-class PurchaseUncertain(Exception):
-    """The supplier may have taken the order; never retry automatically."""
+POLL_ATTEMPTS = 6
+POLL_DELAY = 3.0
+# AIX needs a ceiling. 15% above the snapshot absorbs small moves but stops a
+# price jump from emptying the wallet.
+AIX_MAX_TOTAL_MARGIN = 1.15
 
 
 class PurchaseRefused(Exception):
-    """The supplier said no, in a way that proves nothing was purchased."""
+    """The supplier said no in a way that proves nothing was purchased."""
 
 
-def _pool():
-    import ssl
-
-    import urllib3
-
-    context = ssl.create_default_context()
-    return urllib3.PoolManager(ssl_context=context, retries=False)
+class PurchaseUncertain(Exception):
+    """The outcome is unknown: may have been bought. Never retry automatically."""
 
 
-def _api_key(provider: str) -> str:
+class PurchasePending(Exception):
+    """Paid, codes not produced yet. Poll; never buy again."""
+
+
+def _credential(provider: str) -> str:
     if provider == "akunding":
         key = getattr(settings, "SHOP_SUPPLIERS_AKUNDING_API_KEY", "") or ""
-        if len(key) > 16:
-            return key
-    raise PurchaseRefused("No supplier credential is configured.")
+    elif provider == "aix":
+        key = getattr(settings, "SHOP_SUPPLIERS_AIX_API_KEY", "") or ""
+    else:
+        key = ""
+    if len(key) < 16:
+        raise PurchaseRefused("no supplier credential is configured")
+    return key
 
 
-def _request(method: str, url: str, *, provider: str, body: dict | None = None,
-             headers: dict | None = None):
+def _request(provider: str, method: str, url: str, *, body=None, headers=None):
+    """One signed supplier call. Returns (status, parsed body)."""
     import urllib3
 
     request_headers = {
-        "Authorization": "Bearer " + _api_key(provider),
+        "Authorization": "Bearer " + _credential(provider),
         "Accept": "application/json",
         "User-Agent": "gcat-shop/1.0",
     }
@@ -91,7 +106,9 @@ def _request(method: str, url: str, *, provider: str, body: dict | None = None,
         payload = json.dumps(body).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
 
-    pool = _pool()
+    pool = urllib3.PoolManager(
+        ssl_context=ssl.create_default_context(), retries=False
+    )
     try:
         response = pool.request(
             method,
@@ -102,11 +119,10 @@ def _request(method: str, url: str, *, provider: str, body: dict | None = None,
             redirect=False,
             preload_content=False,
         )
-        raw = response.read(MAX_BODY + 1)
         status = response.status
+        raw = response.read(MAX_BODY + 1)
         response.release_conn()
     except (urllib3.exceptions.HTTPError, OSError):
-        # Any transport failure is ambiguous: the supplier may have processed it.
         raise PurchaseUncertain("supplier request failed") from None
 
     if len(raw) > MAX_BODY:
@@ -118,8 +134,14 @@ def _request(method: str, url: str, *, provider: str, body: dict | None = None,
     return status, data
 
 
+# --- balances ----------------------------------------------------------------
 def supplier_balance(provider: str) -> float:
-    status, data = _request("GET", AKUNDING_ME, provider=provider)
+    if provider == "akunding":
+        status, data = _request("akunding", "GET", AKUNDING_API + "/v1/me")
+    elif provider == "aix":
+        status, data = _request("aix", "GET", AIX_API + "/balance")
+    else:
+        raise PurchaseRefused("unknown supplier")
     if status != 200 or not isinstance(data, dict):
         raise PurchaseUncertain("could not read the supplier balance")
     try:
@@ -128,37 +150,136 @@ def supplier_balance(provider: str) -> float:
         raise PurchaseUncertain("supplier balance unreadable") from None
 
 
-def _extract_codes(data) -> list[str]:
-    """Pull the delivered material out of an Akunding order response.
-
-    The payload shape is not documented in the material we have, so this accepts
-    the shapes that appear in practice and refuses anything else instead of
-    storing a guess.
-    """
+# --- delivery extraction -----------------------------------------------------
+def _akunding_codes(data) -> list[str]:
     if not isinstance(data, dict):
         raise PurchaseUncertain("unexpected supplier payload")
-    items = data.get("items") or data.get("codes") or data.get("data")
-    codes: list[str] = []
-    if isinstance(items, str) and items.strip():
-        codes.append(items.strip())
-    elif isinstance(items, list):
-        for entry in items:
-            if isinstance(entry, str) and entry.strip():
-                codes.append(entry.strip())
-            elif isinstance(entry, dict):
-                for key in ("code", "link", "account", "credentials", "item"):
-                    value = entry.get(key)
-                    if isinstance(value, str) and value.strip():
-                        codes.append(value.strip())
-                        break
+    items = data.get("items")
+    codes = [i.strip() for i in items if isinstance(i, str) and i.strip()] if isinstance(
+        items, list
+    ) else []
     if not codes:
-        raise PurchaseUncertain("supplier returned no deliverable content")
+        if str(data.get("status") or "").lower() in ("paid", "pending", "processing"):
+            raise PurchasePending("codes are still being produced")
+        raise PurchaseUncertain("supplier returned no items")
     return codes[:20]
 
 
+def _aix_codes(data) -> list[str]:
+    """AIX returns the delivered items in the order object; accept the documented
+    shapes and refuse anything else rather than storing a guess."""
+    if not isinstance(data, dict):
+        raise PurchaseUncertain("unexpected supplier payload")
+    order = data.get("order") if isinstance(data.get("order"), dict) else data
+    for key in ("items", "deliveries", "codes"):
+        items = order.get(key)
+        if isinstance(items, list):
+            codes = []
+            for entry in items:
+                if isinstance(entry, str) and entry.strip():
+                    codes.append(entry.strip())
+                elif isinstance(entry, dict):
+                    for field in ("code", "content", "item", "value"):
+                        value = entry.get(field)
+                        if isinstance(value, str) and value.strip():
+                            codes.append(value.strip())
+                            break
+            if codes:
+                return codes[:20]
+    if str(order.get("status") or "").lower() in ("pending", "paid", "processing", "in_progress"):
+        raise PurchasePending("codes are still being produced")
+    raise PurchaseUncertain("supplier returned no items")
+
+
+# --- purchases ---------------------------------------------------------------
+def _buy_akunding(item, supplier_row, key: str) -> list[str]:
+    quantity = int(item.quantity or 1)
+    try:
+        product_id = int(str(item.external_sku))
+    except (TypeError, ValueError):
+        raise PurchaseRefused("supplier product id is not numeric") from None
+
+    status, data = _request(
+        "akunding",
+        "POST",
+        AKUNDING_API + "/v1/orders",
+        body={"product_id": product_id, "quantity": quantity},
+        headers={"X-Idempotency-Key": key},
+    )
+    if status == 402:
+        raise PurchaseRefused("insufficient supplier balance")
+    if status in (400, 404, 409, 422):
+        raise PurchaseRefused(f"supplier refused (HTTP {status})")
+    if status not in (200, 201):
+        raise PurchaseUncertain(f"supplier answered HTTP {status}")
+
+    try:
+        return _akunding_codes(data)
+    except PurchasePending:
+        order_id = data.get("id") if isinstance(data, dict) else None
+        if order_id is None:
+            raise PurchasePending("no order id to poll") from None
+        for _attempt in range(POLL_ATTEMPTS):
+            time.sleep(POLL_DELAY)
+            p_status, p_data = _request(
+                "akunding", "GET", f"{AKUNDING_API}/v1/orders/{order_id}"
+            )
+            if p_status != 200:
+                raise PurchaseUncertain(f"polling answered HTTP {p_status}") from None
+            try:
+                return _akunding_codes(p_data)
+            except PurchasePending:
+                continue
+        raise PurchasePending("supplier is still producing the codes") from None
+
+
+def _buy_aix(item, supplier_row, key: str) -> list[str]:
+    quantity = int(item.quantity or 1)
+    product_id = str(item.external_sku)
+    snapshot = float(supplier_row.supplier_price) * quantity
+    max_total = round(snapshot * AIX_MAX_TOTAL_MARGIN, 2)
+
+    status, data = _request(
+        "aix",
+        "POST",
+        AIX_API + "/order",
+        body={
+            "request_id": key,
+            "product_id": product_id,
+            "quantity": quantity,
+            "max_total": f"{max_total:.2f}",
+        },
+    )
+    if status == 402:
+        raise PurchaseRefused("insufficient supplier balance")
+    if status == 409:
+        code = str((data or {}).get("error", {}).get("code", "")) if isinstance(
+            data, dict
+        ) else ""
+        if code in ("PRICE_CHANGED", "OUT_OF_STOCK", "INSUFFICIENT_BALANCE"):
+            raise PurchaseRefused(f"supplier refused: {code}")
+        if code == "REQUEST_ID_CONFLICT":
+            # The key was reused with different arguments: a bug, not a retry.
+            raise PurchaseUncertain("request id conflict")
+        raise PurchaseRefused("supplier refused (409)")
+    if status not in (200, 201):
+        # 429/503 and anything else: the order may exist. Recover, never re-buy.
+        raise PurchaseUncertain(f"supplier answered HTTP {status}")
+
+    return _aix_codes(data)
+
+
+def _recover_aix(key: str) -> list[str]:
+    """After a timeout the order may exist. Look it up by request_id."""
+    status, data = _request("aix", "GET", f"{AIX_API}/order?request_id={key}")
+    if status == 200:
+        return _aix_codes(data)
+    raise PurchaseUncertain("could not recover the order")
+
+
+# --- persistence -------------------------------------------------------------
 @transaction.atomic
 def _claim(order_item) -> Fulfillment:
-    """Lock the fulfilment row and take the lease, or refuse to proceed."""
     fulfillment, _ = Fulfillment.objects.select_for_update().get_or_create(
         order_item=order_item
     )
@@ -196,17 +317,14 @@ def _maybe_fulfil(order_id):
 
 
 @transaction.atomic
-def _mark(order_item, status, note=None):
-    Fulfillment.objects.update_or_create(
-        order_item=order_item,
-        defaults={"status": status},
-    )
-    logger.info("auto-delivery: item %s -> %s (%s)", order_item.pk, status, note or "")
+def _mark(order_item, status, note=""):
+    Fulfillment.objects.update_or_create(order_item=order_item, defaults={"status": status})
+    logger.info("auto-delivery: item %s -> %s (%s)", order_item.pk, status, note[:120])
 
 
 def alert(message: str) -> None:
-    """Tell a human. A delivery problem must never be silent."""
-    logger.warning("auto-delivery alert: %s", message)
+    """A delivery problem must never be silent."""
+    logger.warning("auto-delivery: %s", message)
     token = getattr(settings, "TELEGRAM_OPS_BOT_TOKEN", "") or ""
     chat = getattr(settings, "TELEGRAM_OPS_CHAT_ID", "") or ""
     if not token or not chat:
@@ -229,40 +347,33 @@ def alert(message: str) -> None:
 
 
 def deliver_paid_order(order) -> dict:
-    """Best-effort automatic delivery for a paid order.
+    """Best-effort automatic delivery for a paid order. Never raises."""
+    summary = {"delivered": 0, "refused": 0, "uncertain": 0, "pending": 0}
 
-    Returns a small summary. Never raises: a delivery failure must not turn a
-    successful payment into an error for the customer.
-    """
-    summary = {"delivered": 0, "refused": 0, "uncertain": 0}
     for item in order.items.all():
-        if item.provider != "akunding":
-            # Only Akunding has an order API wired here; AIX stays manual.
-            continue
+        provider = item.provider
+        if provider not in ("akunding", "aix"):
+            continue  # manual products stay manual
+
+        supplier_row = SupplierProduct.objects.filter(
+            provider=provider, external_sku=str(item.external_sku)
+        ).first()
         try:
-            supplier_row = SupplierProduct.objects.filter(
-                provider="akunding", external_sku=str(item.external_sku)
-            ).first()
             if supplier_row is None:
                 raise PurchaseRefused("no supplier product for this SKU")
             if supplier_row.supplier_stock <= 0:
                 raise PurchaseRefused("supplier reports no stock")
-            product_id = int(str(item.external_sku))
-            quantity = int(item.quantity or 1)
 
-            balance = supplier_balance("akunding")
-            cost = float(supplier_row.supplier_price) * quantity
+            cost = float(supplier_row.supplier_price) * int(item.quantity or 1)
+            balance = supplier_balance(provider)
             if balance < cost:
                 alert(
-                    "⚠️ موجودی Akunding کافی نیست\n"
-                    f"سفارش: {order.pk}\nمحصول: {item.product_name[:60]}\n"
-                    f"لازم: {cost:.2f} USDT · موجود: {balance:.2f} USDT\n"
-                    "تحویل دستی لازم است."
+                    f"⚠️ موجودی {provider} کافی نیست\nسفارش: {order.pk}\n"
+                    f"{item.product_name[:60]}\nلازم: {cost:.2f} · موجود: {balance:.2f} USDT"
                 )
                 raise PurchaseRefused("insufficient supplier balance")
 
             fulfillment = _claim(item)
-            # Persist the key before the call so a retry can never double-buy.
             key = str(fulfillment.request_id)
         except PurchaseRefused as exc:
             summary["refused"] += 1
@@ -274,19 +385,14 @@ def deliver_paid_order(order) -> dict:
             continue
 
         try:
-            status, data = _request(
-                "POST",
-                AKUNDING_ORDERS,
-                provider="akunding",
-                body={"product_id": product_id, "quantity": quantity},
-                headers={"X-Idempotency-Key": key},
-            )
-            if status in (200, 201):
-                codes = _extract_codes(data)
-            elif status in (400, 402, 409, 422):
-                raise PurchaseRefused(f"supplier refused (HTTP {status})")
+            if provider == "akunding":
+                codes = _buy_akunding(item, supplier_row, key)
             else:
-                raise PurchaseUncertain(f"supplier answered HTTP {status}")
+                try:
+                    codes = _buy_aix(item, supplier_row, key)
+                except PurchaseUncertain:
+                    # A timeout may still have bought it: look it up, never re-buy.
+                    codes = _recover_aix(key)
         except PurchaseRefused as exc:
             summary["refused"] += 1
             _mark(item, "review", str(exc))
@@ -294,14 +400,21 @@ def deliver_paid_order(order) -> dict:
                 f"⚠️ خرید خودکار رد شد\nسفارش: {order.pk}\n{item.product_name[:60]}\n{exc}"
             )
             continue
+        except PurchasePending as exc:
+            summary["pending"] += 1
+            _mark(item, "purchasing", str(exc))
+            alert(
+                f"🟡 خرید انجام شد ولی کد آماده نیست\nسفارش: {order.pk}\n"
+                f"{item.product_name[:60]}\nrequest: {key}\n{exc}\n"
+                "دستی بررسی کنید — خودکار دوباره خرید نمی‌شود."
+            )
+            continue
         except PurchaseUncertain as exc:
             summary["uncertain"] += 1
             _mark(item, "review", str(exc))
             alert(
-                f"🔴 وضعیت خرید نامشخص است — دستی بررسی کنید\n"
-                f"سفارش: {order.pk}\n{item.product_name[:60]}\n"
-                f"request_id: {key}\n{exc}\n"
-                "خودکار دوباره تلاش نمی‌شود."
+                f"🔴 وضعیت خرید نامشخص — دستی بررسی کنید\nسفارش: {order.pk}\n"
+                f"{item.product_name[:60]}\nrequest: {key}\n{exc}"
             )
             continue
 
@@ -312,12 +425,21 @@ def deliver_paid_order(order) -> dict:
             _mark(item, "review", "could not store the delivery")
             alert(
                 f"🔴 کد گرفته شد ولی ذخیره نشد\nسفارش: {order.pk}\n"
-                f"request_id: {key}\n{exc}"
+                f"request: {key}\n{exc}"
             )
             continue
+
         summary["delivered"] += 1
 
     return summary
 
 
-__all__ = ["PurchaseRefused", "PurchaseUncertain", "alert", "deliver_paid_order"]
+__all__ = [
+    "PurchasePending",
+    "PurchaseRefused",
+    "PurchaseUncertain",
+    "alert",
+    "deliver_paid_order",
+    "supplier_balance",
+]
+
