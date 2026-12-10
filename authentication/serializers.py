@@ -71,3 +71,25 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 class LogoutSerializer(serializers.Serializer):
     refresh = serializers.CharField(required=True, write_only=True)
+
+
+class TelegramBotLoginSerializer(serializers.Serializer):
+    # min/max here are a first gate; telegram.is_valid_telegram_id is the
+    # authoritative strict check (shared with the widget verifier).
+    telegram_id = serializers.IntegerField(required=True, min_value=1, max_value=2**63 - 1)
+
+
+class TelegramWidgetSerializer(serializers.Serializer):
+    # Shape-only validation. The authoritative checks (allowlisted keys,
+    # scalar/no-CR-LF values, strict ints, 64-hex hash, freshness, HMAC)
+    # run in telegram.verify_widget_payload on the *raw* payload, because
+    # serializer coercion (e.g. "123" -> 123, 1.5 -> 1, defaults for absent
+    # fields) would otherwise corrupt the HMAC canonicalization or hide
+    # type confusion. All widget failures surface as a generic 401.
+    id = serializers.JSONField(required=False)
+    first_name = serializers.JSONField(required=False)
+    last_name = serializers.JSONField(required=False)
+    username = serializers.JSONField(required=False)
+    photo_url = serializers.JSONField(required=False)
+    auth_date = serializers.JSONField(required=False)
+    hash = serializers.JSONField(required=False)

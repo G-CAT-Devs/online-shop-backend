@@ -124,6 +124,42 @@ Body: `{"refresh": "<refresh token>"}`. Returns a new `access` (and a rotated
 Authenticated. Body: `{"refresh": "<refresh token>"}`. Blacklists it; `204`.
 Pass only **your own** refresh token.
 
+### Telegram identity (bot + Login Widget)
+
+Passwordless sign-in keyed by `telegram_id` (`accounts.UserProfile`, unique).
+All successful responses use the standard envelope; the tokens live in `data`.
+
+**`POST /api/v1/auth/telegram/bot-login/`** — server-to-server, used by the
+Telegram bot when a user taps `/start`. The bot sends its shared key in the
+`X-Telegram-Bot-Key` header (env `SHOP_TELEGRAM_BOT_LOGIN_KEY`; fails closed
+when unset) and `{"telegram_id": <int>}` in the body. The first login
+provisions a shop account with an *unusable* password; later logins reuse it.
+Returns `200` with `data: {"access", "refresh"}`. Wrong/missing key or an
+inactive account → `401`; malformed `telegram_id` → `400`.
+
+**`POST /api/v1/auth/telegram/widget-callback/`** — Telegram Login Widget for
+the future web frontend. **Link-existing-only**: the widget never creates
+accounts and never links an identity to a presented session (staff included);
+the bot is the only provisioning path. The payload is verified server-side
+against Telegram's HMAC-SHA256 scheme with `SHOP_TELEGRAM_BOT_TOKEN`
+(unknown keys, non-scalar values, CR/LF, non-integer `id`/`auth_date`, or a
+non-64-hex `hash` are rejected before the HMAC check; Telegram sends lowercase
+hex, uppercase hex of a valid signature is accepted as equivalent). Freshness
+is enforced separately from clock tolerance: `auth_date` must be within
+`SHOP_TELEGRAM_WIDGET_MAX_AGE_SECONDS` (default 300s) in the past and
+`SHOP_TELEGRAM_WIDGET_CLOCK_SKEW_SECONDS` (default 60s) in the future. A
+signed payload is replayable within that window by design — keep the window
+short, serve callback traffic over HTTPS only, and never log the payload.
+A valid signature for an already-provisioned, active identity returns `200`
+with `data: {"access", "refresh"}`; an unprovisioned identity gets a generic
+`401` telling the user to start the bot first. All payload failures collapse
+to the same generic `401`. Token responses carry `Cache-Control: no-store`.
+Rate limits are separate per scope: `auth_telegram_widget`
+(`REST_THROTTLE_TELEGRAM_WIDGET_RATE`, default 20/min/IP) for the browser
+widget and `auth_telegram_bot` (`REST_THROTTLE_TELEGRAM_BOT_RATE`, default
+600/min/IP) for the bot server-to-server endpoint — size the bot scope for
+your deployment's `/start` bursts.
+
 ### Central GCAT login (`auth.gcat.ir`)
 
 Optional OIDC login. It is **not production-ready**: the IdP must first register
