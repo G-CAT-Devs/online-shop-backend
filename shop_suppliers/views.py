@@ -1,20 +1,33 @@
-"""No delivery data is released until payment-ledger integration is reviewed."""
+"""Owner-only delivery endpoint.
+
+Answers 404 for everybody who is not the buyer of a paid order item, including
+staff: existence itself is information.
+"""
 
 from django.http import Http404
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
-from rest_framework.permissions import IsAuthenticated
+from rest_framework import permissions, status
+from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from . import delivery
 
 
 @method_decorator(never_cache, name="dispatch")
 class OwnerDeliveryView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
     http_method_names = ["get", "head", "options"]
 
     def get(self, request, order_item_id):
-        # Order.status alone is not proof of confirmed payment. Releasing any
-        # secret requires a separately reviewed, locked ledger/status check and
-        # authenticated supplier fulfillment; neither exists in this fallback.
-        # Do not distinguish owner, staff, existing, or nonexistent records.
-        raise Http404
+        try:
+            data = delivery.read_delivery(order_item_id, request.user)
+        except delivery.NotOwner:
+            # Same answer for "not yours", "not paid" and "does not exist".
+            raise Http404 from None
+        except delivery.DeliveryError:
+            return Response(
+                {"detail": "The delivery could not be read."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(data)

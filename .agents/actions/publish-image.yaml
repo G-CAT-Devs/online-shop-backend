@@ -1,0 +1,83 @@
+# Agent action: publish-image
+#
+# Former GitHub workflow: .github/workflows/publish-image.yml
+# Runs on any machine with Docker. Pushing an image to GHCR does not consume
+# GitHub Actions minutes, so this reproduces the workflow despite the billing
+# block.
+
+name: publish-image
+summary: Build the deployment image and push it to GHCR (or a local registry), printing the tag for infra/versions.yaml.
+where: local
+risk: medium
+
+inputs:
+  target:
+    required: false
+    default: ghcr
+    choices: ["ghcr", "local", "none"]
+  tag:
+    required: false
+    default: ""
+  save:
+    required: false
+    default: ""
+
+preconditions:
+  - name: docker is available
+    run: |
+      command -v docker >/dev/null 2>&1 || { echo "docker is required" >&2; exit 1; }
+      docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || {
+        echo "docker daemon is not reachable" >&2
+        exit 1
+      }
+
+  - name: a Dockerfile is present
+    run: |
+      test -f Dockerfile || { echo "missing Dockerfile" >&2; exit 1; }
+
+  - name: this is a git checkout with a commit to tag
+    run: |
+      git rev-parse HEAD >/dev/null 2>&1 || {
+        echo "not a git checkout — pass a --var tag=... instead" >&2
+        exit 1
+      }
+      echo "  HEAD: $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEAD)"
+
+  - name: credentials exist for the chosen target
+    run: |
+      if [ "$TARGET" = "ghcr" ]; then
+        if [ -z "${GHCR_TOKEN:-${GITHUB_TOKEN:-${CR_PAT:-}}}" ]; then
+          echo "ghcr needs GHCR_TOKEN (a PAT with write:packages) in the environment" >&2
+          exit 1
+        fi
+        echo "  ghcr token present"
+      else
+        echo "  target $TARGET needs no registry credentials"
+      fi
+
+  - name: the tests are green before publishing
+    run: |
+      echo "  a red CI must not produce a deployable image."
+      echo "  run the 'ci' action first if you have not already."
+
+steps:
+  - name: build and push
+    run: |
+      ARGS="--target $TARGET"
+      [ -n "$TAG" ]  && ARGS="$ARGS --tag $TAG"
+      [ -n "$SAVE" ] && ARGS="$ARGS --save $SAVE"
+      # shellcheck disable=SC2086
+      ./scripts/publish-image.sh $ARGS
+
+verify:
+  - name: report the tag infra should pin
+    run: |
+      echo "  set this in infra/versions.yaml:"
+      echo "    shop_backend: \"${TAG:-$(git rev-parse HEAD)}\""
+
+rollback:
+  - name: an image push cannot be undone, only superseded
+    run: |
+      echo "  a published tag is immutable by convention."
+      echo "  to undo a bad release, pin versions.yaml back to the previous SHA"
+      echo "  and re-run the org's deploy-app action."

@@ -100,3 +100,46 @@ def nowpayments():
         "pay_currency": pay_currency,
         "sandbox": _setting("NOWPAYMENTS_SANDBOX") is True,
     }
+
+
+def packpay():
+    """PackPay (Iranian bank IPG).
+
+    Amounts are sent in **rials**: the shop stores IRT in toman and the caller
+    multiplies by ten exactly once.
+    """
+    if _setting("PACKPAY_ENABLED") is not True:
+        raise GatewayNotConfigured
+    client_id = _credential("PACKPAY_CLIENT_ID", 8)
+    client_secret = _credential("PACKPAY_CLIENT_SECRET", 16)
+    refresh_token = _credential("PACKPAY_REFRESH_TOKEN", 8)
+    if client_secret == refresh_token:
+        raise GatewayNotConfigured
+    callback_url = _callback("PACKPAY_CALLBACK_URL")
+    return {
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "refresh_token": refresh_token,
+        "callback_url": callback_url,
+        "sandbox": _setting("PACKPAY_SANDBOX") is True,
+    }
+
+
+def telegram_stars():
+    """Telegram Stars.
+
+    There is no merchant credential here: the *bot* creates the invoice with its
+    own token, and the backend only needs to know that a bot is configured at all
+    so it can refuse the method instead of offering something unusable.
+    """
+    token = getattr(settings, "TELEGRAM_SHOP_BOT_TOKEN", "") or ""
+    if not isinstance(token, str):
+        raise GatewayNotConfigured
+    # A bot token is "<bot id>:<secret>"; anything else is a placeholder.
+    if not re.fullmatch(r"[0-9]{5,}:[A-Za-z0-9_-]{30,}", token.strip()):
+        raise GatewayNotConfigured
+    service_token = getattr(settings, "SHOP_BOT_SERVICE_TOKEN", "") or ""
+    if len(service_token) < 24:
+        # Without it the bot cannot prove a payment to the backend at all.
+        raise GatewayNotConfigured
+    return {"service_token": service_token}

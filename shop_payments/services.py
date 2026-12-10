@@ -1,16 +1,20 @@
 """Order-first locking, conservative financial state transitions, and reconciliation."""
 
+import logging
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from shop.models import Order
 
-from . import configuration, gateways
+from . import configuration, gateways, quotes, registry
 from .models import Payment, PaymentAudit
+
+logger = logging.getLogger(__name__)
 
 
 class PaymentError(Exception):
@@ -22,6 +26,36 @@ class PaymentError(Exception):
 
 def _audit(payment, event):
     PaymentAudit.objects.create(payment=payment, event=event)
+
+
+def _method_is_available(method):
+    """A method may only be started when its gateway is actually configured."""
+    from . import methods as methods_module
+
+    try:
+        spec = registry.get(method)
+    except registry.UnknownGateway:
+        if method == "telegram_stars":
+            return methods_module._stars_available()
+        return False
+    try:
+        spec.config()
+    except configuration.GatewayNotConfigured:
+        return False
+    return True
+
+
+def _quote_fields(quote):
+    """The quote columns, empty when the client did not choose a method."""
+    if quote is None:
+        return {}
+    return {
+        "charge_amount": quote.charge_amount,
+        "charge_currency": quote.charge_currency,
+        "quoted_rate": quote.rate,
+        "quoted_at": timezone.now(),
+        "quote_expires_at": quote.expires_at,
+    }
 
 
 def _money(order):
@@ -40,9 +74,11 @@ def _money(order):
 
 def _config(provider):
     try:
-        if provider == Payment.Provider.ZARINPAL:
-            return configuration.zarinpal()
-        return configuration.nowpayments()
+        spec = registry.get(provider)
+    except registry.UnknownGateway:
+        raise PaymentError("Payment gateway is unavailable or not configured.", 503) from None
+    try:
+        return spec.config()
     except configuration.GatewayNotConfigured:
         raise PaymentError("Payment gateway is unavailable or not configured.", 503) from None
 
@@ -57,15 +93,7 @@ def _response(payment, config):
         "currency": payment.currency,
     }
     if payment.status == Payment.Status.PENDING:
-        if payment.provider == Payment.Provider.ZARINPAL:
-            result["payment_url"] = gateways.zarinpal_url(payment, config)
-        else:
-            result.update(
-                pay_address=payment.pay_address,
-                pay_extra_id=payment.pay_extra_id,
-                pay_currency=payment.pay_currency,
-                pay_amount=payment.pay_amount,
-            )
+        result.update(registry.get(payment.provider).describe(payment, config))
     return result
 
 
@@ -89,7 +117,16 @@ def _mark_reconcile(payment_id, event, expected_status=None):
 
 
 @sensitive_variables("config")
-def initiate(user, order_id):
+def initiate(user, order_id, method=None):
+    """Start a payment for an order.
+
+    ``method`` is optional so existing clients keep working: without it the
+    gateway is chosen from the order currency (the historical behaviour). With
+    it, the customer picks explicitly and nothing falls back silently.
+
+    Whatever the method, the quote is frozen on the payment *before* the gateway
+    is contacted, so the amount the customer saw is the amount they owe.
+    """
     with transaction.atomic():
         order = Order.objects.select_for_update().filter(pk=order_id, user=user).first()
         if not order:
@@ -104,7 +141,26 @@ def initiate(user, order_id):
         if order.status != "pending":
             raise PaymentError("Order is not payable.", 409)
         amount, currency = _money(order)
-        provider = Payment.Provider.ZARINPAL if currency == "IRT" else Payment.Provider.NOWPAYMENTS
+
+        if method is None:
+            try:
+                provider = registry.provider_for_currency(currency)
+            except registry.NoGatewayConfigured:
+                raise PaymentError(
+                    "Payment gateway is unavailable or not configured.", 503
+                ) from None
+            except registry.UnknownGateway:
+                raise PaymentError("No gateway can settle this order currency.", 409) from None
+            quote = None
+        else:
+            provider = method
+            if not _method_is_available(provider):
+                raise PaymentError("That payment method is not available.", 409)
+            try:
+                quote = quotes.quote_for_method(provider, amount, currency)
+            except quotes.QuoteUnavailable as exc:
+                raise PaymentError(f"This payment method is unavailable: {exc}", 409) from None
+
         config = _config(provider)  # No reservation or network if disabled/placeholder.
         changed = Order.objects.filter(
             pk=order.pk, user=user, status="pending", total_amount=amount, currency=currency
@@ -112,17 +168,14 @@ def initiate(user, order_id):
         if changed != 1:
             raise PaymentError("Order is no longer payable.", 409)
         payment = Payment.objects.create(
-            order=order, provider=provider, amount=amount, currency=currency
+            order=order, provider=provider, amount=amount, currency=currency,
+            **_quote_fields(quote),
         )
         _audit(payment, "initiation_reserved")
 
     # Nothing that can contact a gateway runs while the order lock is held.
     try:
-        details = (
-            gateways.create_zarinpal(payment, config)
-            if provider == Payment.Provider.ZARINPAL
-            else gateways.create_nowpayments(payment, config)
-        )
+        details = registry.get(provider).create(payment, config)
     except gateways.GatewayUncertain:
         _mark_reconcile(payment.pk, "initiation_uncertain", Payment.Status.CREATING)
         raise PaymentError("Gateway outcome uncertain; reconciliation required.", 503) from None
@@ -200,6 +253,112 @@ def zarinpal_callback(authority, callback_status):
         _mark_reconcile(payment.pk, "zarinpal_verify_uncertain", "verifying")
         raise PaymentError("Verification uncertain; reconciliation required.", 503) from None
     return _finish(payment.pk, reference, "zarinpal_verified", expected_status="verifying")
+
+
+@sensitive_variables("config")
+def packpay_callback(reference_code):
+    """Bank callback for PackPay.
+
+    The callback is unauthenticated: owner, price and currency always come from
+    the stored payment, never from the query string.
+
+    A definitively failed purchase (the provider says so) leaves the payment
+    pending, so the customer can retry the same payment link, exactly like the
+    ZarinPal ``Status=NOK`` path. An ambiguous answer goes to reconciliation.
+    """
+    if not isinstance(reference_code, str) or not reference_code.isdigit():
+        raise PaymentError("Invalid callback.", 400)
+    if len(reference_code) > 64:
+        raise PaymentError("Invalid callback.", 400)
+    payment = Payment.objects.filter(
+        provider=Payment.Provider.PACKPAY, provider_payment_id=reference_code
+    ).first()
+    if not payment:
+        raise PaymentError("Payment not found.", 404)
+    config = _config(Payment.Provider.PACKPAY)
+    with transaction.atomic():
+        order, payment = _lock_pair(payment.pk)
+        if payment.status == Payment.Status.PAID:
+            _audit(payment, "packpay_replay")
+            return {"status": "paid"}
+        if payment.status == "verifying":
+            raise PaymentError("Verification in progress.", 503)
+        if (
+            order.status != "payment_pending"
+            or order.currency != "IRT"
+            or order.total_amount != payment.amount
+        ):
+            payment.status = Payment.Status.RECONCILE
+            payment.save(update_fields=["status", "updated_at"])
+            _audit(payment, "packpay_order_conflict")
+            conflict = True
+        else:
+            payment.status = "verifying"
+            payment.save(update_fields=["status", "updated_at"])
+            _audit(payment, "packpay_verify_started")
+            conflict = False
+    if conflict:
+        raise PaymentError("Order changed; reconciliation required.", 409)
+    try:
+        reference = gateways.verify_packpay(payment, config)
+    except gateways.GatewayRejected:
+        # The bank says the purchase failed and no money moved. Put the payment
+        # back to pending so the customer can try the same link again.
+        with transaction.atomic():
+            _order, payment = _lock_pair(payment.pk)
+            if payment.status == "verifying":
+                payment.status = Payment.Status.PENDING
+                payment.save(update_fields=["status", "updated_at"])
+            _audit(payment, "packpay_verify_rejected")
+        raise PaymentError("پرداخت ناموفق بود؛ می‌توانید دوباره تلاش کنید.", 400) from None
+    except gateways.GatewayUncertain:
+        _mark_reconcile(payment.pk, "packpay_verify_uncertain", "verifying")
+        raise PaymentError("Verification uncertain; reconciliation required.", 503) from None
+    return _finish(payment.pk, reference, "packpay_verified", expected_status="verifying")
+
+
+@sensitive_variables("service_token")
+def confirm_telegram_stars(*, payment_id, charge_id, total_amount, currency, service_token):
+    """The bot reports a Stars payment that Telegram already took.
+
+    Trust model: the customer cannot reach this endpoint (it needs the bot
+    service token), and the bot is only a reporter — every number it sends is
+    checked against the frozen quote before the order moves.
+
+    Idempotent on the Telegram charge id: a redelivered update must not
+    double-credit, and the same charge id may never be reused for another payment.
+    """
+    if not isinstance(charge_id, str) or not charge_id or len(charge_id) > 128:
+        raise PaymentError("Invalid charge id.", 400)
+    if currency != "XTR":
+        raise PaymentError("Only XTR payments can be confirmed here.", 400)
+
+    payment = Payment.objects.filter(pk=payment_id, provider=Payment.Provider.TELEGRAM_STARS).first()
+    if payment is None:
+        raise PaymentError("Payment not found.", 404)
+
+    if payment.status == Payment.Status.PAID:
+        _audit(payment, "telegram_stars_replay")
+        return {"status": "paid"}
+
+    # The amount must be exactly what the customer was quoted.
+    try:
+        paid = Decimal(str(total_amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise PaymentError("Invalid amount.", 400) from None
+    if not paid.is_finite() or payment.charge_amount is None:
+        raise PaymentError("Payment has no frozen quote.", 409)
+    if payment.charge_currency != "XTR" or paid != payment.charge_amount:
+        _mark_reconcile(payment.pk, "telegram_stars_amount_mismatch")
+        raise PaymentError("The paid amount does not match the quote.", 409)
+
+    if Payment.objects.filter(
+        provider=Payment.Provider.TELEGRAM_STARS, reference=charge_id
+    ).exclude(pk=payment.pk).exists():
+        _mark_reconcile(payment.pk, "telegram_stars_charge_reused")
+        raise PaymentError("That charge id is already used for another payment.", 409)
+
+    return _finish(payment.pk, charge_id, "telegram_stars_confirmed")
 
 
 def _same_order(payment, data):
@@ -319,4 +478,30 @@ def _finish(payment_id, reference, event, expected_status=None):
             payment.save(update_fields=["reference", "status", "updated_at"])
     if conflict:
         raise PaymentError("Verified payment requires reconciliation.", 409)
+    _after_paid(payment_id)
     return {"status": "paid"}
+
+
+def _after_paid(payment_id):
+    """Run automatic delivery once the order is definitively paid.
+
+    Deliberately isolated: a delivery problem must never make a successful
+    payment look like a failure to the customer. The order is already paid by
+    the time this runs, and every failure path inside raises nothing — it records
+    a review state and alerts a human instead.
+    """
+    try:
+        from shop.models import Order
+
+        order_id = Payment.objects.values_list("order_id", flat=True).get(pk=payment_id)
+        order = Order.objects.filter(pk=order_id).first()
+        if order is None or order.status != "paid":
+            return
+        from shop_suppliers.auto_delivery import deliver_paid_order
+
+        summary = deliver_paid_order(order)
+        if any(summary.values()):
+            logger.info("auto-delivery for order %s: %s", order_id, summary)
+    except Exception:  # noqa: BLE001 - never break the payment response
+        logger.exception("auto-delivery could not run for payment %s", payment_id)
+

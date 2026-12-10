@@ -82,6 +82,10 @@ class Product(BaseModel):
     name = models.CharField(max_length=200)
     slug = models.SlugField(max_length=210, unique=True)
     description = models.TextField(blank=True)
+    # What the customer shops by ("ChatGPT", "CapCut"). Detected from the
+    # supplier name on import and editable by an operator; empty means unknown,
+    # which the storefront shows as "other" rather than guessing.
+    brand = models.CharField(max_length=60, blank=True, default="", db_index=True)
     kind = models.CharField(max_length=16, choices=Kind.choices)
     price = models.DecimalField(
         max_digits=18,

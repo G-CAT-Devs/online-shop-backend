@@ -294,6 +294,59 @@ ZARINPAL_MERCHANT_ID = env("ZARINPAL_MERCHANT_ID", default=None)
 CALLBACK_URL = env("CALLBACK_URL", default="https://example.com/payment/verify/")
 CANCEL_URL = env("CANCEL_URL", default="https://example.com/payment/cancel/")
 
+# --- Shop payments (shop_payments app) ---
+# configuration.py reads these with getattr(settings, ...), so they must be
+# mapped here or every gateway reports "not configured" even with a real .env.
+# A gateway stays off unless its *_ENABLED is literally True AND its credentials
+# are real; missing or placeholder values are refused before any HTTP call.
+SHOP_PAYMENTS_ZARINPAL_ENABLED = env.bool("SHOP_PAYMENTS_ZARINPAL_ENABLED", default=False)
+SHOP_PAYMENTS_ZARINPAL_MERCHANT_ID = env("SHOP_PAYMENTS_ZARINPAL_MERCHANT_ID", default="")
+SHOP_PAYMENTS_ZARINPAL_CALLBACK_URL = env("SHOP_PAYMENTS_ZARINPAL_CALLBACK_URL", default="")
+SHOP_PAYMENTS_ZARINPAL_SANDBOX = env.bool("SHOP_PAYMENTS_ZARINPAL_SANDBOX", default=False)
+
+SHOP_PAYMENTS_PACKPAY_ENABLED = env.bool("SHOP_PAYMENTS_PACKPAY_ENABLED", default=False)
+SHOP_PAYMENTS_PACKPAY_CLIENT_ID = env("SHOP_PAYMENTS_PACKPAY_CLIENT_ID", default="")
+SHOP_PAYMENTS_PACKPAY_CLIENT_SECRET = env("SHOP_PAYMENTS_PACKPAY_CLIENT_SECRET", default="")
+SHOP_PAYMENTS_PACKPAY_REFRESH_TOKEN = env("SHOP_PAYMENTS_PACKPAY_REFRESH_TOKEN", default="")
+SHOP_PAYMENTS_PACKPAY_CALLBACK_URL = env("SHOP_PAYMENTS_PACKPAY_CALLBACK_URL", default="")
+SHOP_PAYMENTS_PACKPAY_SANDBOX = env.bool("SHOP_PAYMENTS_PACKPAY_SANDBOX", default=False)
+
+SHOP_PAYMENTS_NOWPAYMENTS_ENABLED = env.bool("SHOP_PAYMENTS_NOWPAYMENTS_ENABLED", default=False)
+SHOP_PAYMENTS_NOWPAYMENTS_API_KEY = env("SHOP_PAYMENTS_NOWPAYMENTS_API_KEY", default="")
+SHOP_PAYMENTS_NOWPAYMENTS_IPN_SECRET = env("SHOP_PAYMENTS_NOWPAYMENTS_IPN_SECRET", default="")
+SHOP_PAYMENTS_NOWPAYMENTS_IPN_URL = env("SHOP_PAYMENTS_NOWPAYMENTS_IPN_URL", default="")
+SHOP_PAYMENTS_NOWPAYMENTS_PAY_CURRENCY = env(
+    "SHOP_PAYMENTS_NOWPAYMENTS_PAY_CURRENCY", default="usdttrc20"
+)
+SHOP_PAYMENTS_NOWPAYMENTS_SANDBOX = env.bool(
+    "SHOP_PAYMENTS_NOWPAYMENTS_SANDBOX", default=False
+)
+SHOP_PAYMENTS_NOWPAYMENTS_AUTO_SETTLE_APPROVED = env.bool(
+    "SHOP_PAYMENTS_NOWPAYMENTS_AUTO_SETTLE_APPROVED", default=False
+)
+
+# --- Shop FX / equivalent pricing ---
+# The catalog price is authoritative. These settings only decide how that value
+# is expressed when the customer pays through a gateway with another currency.
+# SHOP_FX_USD_IRT_TOMAN: leave empty to use the live feed; any value here is an
+# explicit operator override and wins over the market.
+SHOP_FX_USD_IRT_TOMAN = env("SHOP_FX_USD_IRT_TOMAN", default="")
+SHOP_FX_USD_IRT_MARGIN_PERCENT = env("SHOP_FX_USD_IRT_MARGIN_PERCENT", default="2")
+# How many Telegram Stars the shop charges per US dollar. Not a market rate:
+# stars cost the customer more than they settle to us.
+SHOP_FX_STARS_PER_USD = env("SHOP_FX_STARS_PER_USD", default="75")
+SHOP_FX_STARS_MAX_PER_INVOICE = env.int("SHOP_FX_STARS_MAX_PER_INVOICE", default=10000)
+
+# --- Telegram (Stars payments and ops notifications) ---
+# The bot owns the invoice for a Stars payment, so the backend needs the token
+# only to prove a payment exists; the bot proves its identity with the service
+# token on the confirm endpoint. Neither is ever sent to a client.
+TELEGRAM_SHOP_BOT_TOKEN = env("TELEGRAM_SHOP_BOT_TOKEN", default="")
+SHOP_BOT_SERVICE_TOKEN = env("SHOP_BOT_SERVICE_TOKEN", default="")
+TELEGRAM_OPS_CHAT_ID = env("TELEGRAM_OPS_CHAT_ID", default="")
+TELEGRAM_OPS_TOPIC_ID = env.int("TELEGRAM_OPS_TOPIC_ID", default=0)
+TELEGRAM_OPS_BOT_TOKEN = env("TELEGRAM_OPS_BOT_TOKEN", default="")
+
 # --- Supplier (reseller) credentials and catalog import ---
 # Keys are read from the server-side .env only. They are never sent to a client.
 SHOP_SUPPLIERS_AIX_API_KEY = env("AIX_API_KEY", default=None) or None
@@ -337,3 +390,4 @@ if env.bool("TRUST_PROXY_HTTPS", default=False):
 SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_HTTPONLY = True
 X_FRAME_OPTIONS = "DENY"
+
