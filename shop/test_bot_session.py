@@ -72,3 +72,26 @@ class BotSessionTests(TestCase):
         UserProfile.objects.create(user=user, telegram_id=777000111)
 
         self.assertEqual(self.bot_session().status_code, 401)
+
+    def test_never_adopts_a_legacy_account_with_a_usable_password(self):
+        # A web account that happens to be named tg_<id> must not be taken over.
+        owner = User.objects.create_user(username="tg_777000111", password="secret-pass-123")
+
+        response = self.bot_session()
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(UserProfile.objects.filter(telegram_id=777000111).exists())
+        owner.refresh_from_db()
+        self.assertTrue(owner.has_usable_password())
+
+    def test_rejects_non_integer_ids_like_bot_login(self):
+        for bad in (True, 1.5, "777000111", 0, -5, 2**63):
+            with self.subTest(bad=repr(bad)):
+                response = self.client.post(
+                    "/api/v1/bot/session/",
+                    {"telegram_id": bad},
+                    format="json",
+                    HTTP_X_BOT_TOKEN=BOT_TOKEN,
+                )
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(UserProfile.objects.exists())

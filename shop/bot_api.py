@@ -49,16 +49,14 @@ def _authorised(request) -> bool:
 
 
 def _valid_telegram_id(value) -> int | None:
-    if isinstance(value, bool):
+    """Strict positive signed-64-bit id, matching authentication.telegram.
+
+    bool/float/str are rejected: the same Telegram account must never resolve
+    to different identities depending on which endpoint a client calls.
+    """
+    if type(value) is not int or not 1 <= value <= 2**63 - 1:
         return None
-    try:
-        telegram_id = int(str(value))
-    except (TypeError, ValueError):
-        return None
-    # Telegram user ids are positive 64-bit-ish integers.
-    if not 1 <= telegram_id <= 10**15:
-        return None
-    return telegram_id
+    return value
 
 
 @sensitive_variables("request")
@@ -88,9 +86,18 @@ def bot_session(request):
         else:
             username = f"tg_{telegram_id}"
             legacy = User.objects.filter(username=username).first()
-            if legacy is not None and not UserProfile.objects.filter(user=legacy).exists():
+            # Adopt a legacy bot account only when it is unclaimed AND has no
+            # usable password: otherwise a Telegram user could take over a
+            # web account that merely happens to use this username.
+            if (
+                legacy is not None
+                and not legacy.has_usable_password()
+                and not UserProfile.objects.filter(user=legacy).exists()
+            ):
                 user, created = legacy, False
                 UserProfile.objects.create(user=user, telegram_id=telegram_id)
+            elif legacy is not None:
+                return Response({"detail": "Account name conflict."}, status=409)
             else:
                 user = User(username=username)
                 # No password: this account only exists to hold orders placed
