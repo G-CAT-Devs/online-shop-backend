@@ -34,6 +34,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from accounts.models import UserProfile
 from shop_payments import fx
 
 User = get_user_model()
@@ -76,17 +77,34 @@ def bot_session(request):
     if telegram_id is None:
         return Response({"detail": "A valid telegram_id is required."}, status=400)
 
-    username = f"tg_{telegram_id}"
+    # One customer, one account: this endpoint and the Telegram bot-login
+    # (authentication.telegram) both resolve the same UserProfile.telegram_id,
+    # so a customer never gets a second Django user from a different entry
+    # point. The legacy tg_<id> account is adopted when it is the only match.
     with transaction.atomic():
-        user, created = User.objects.get_or_create(
-            username=username,
-            defaults={"first_name": str(data.get("first_name") or "")[:150]},
-        )
-        if created:
-            # No password: this account only exists to hold orders placed in the
-            # bot. It is upgraded to a real account when its owner signs up.
-            user.set_unusable_password()
-            user.save(update_fields=["password"])
+        profile = UserProfile.objects.select_related("user").filter(telegram_id=telegram_id).first()
+        if profile is not None:
+            user, created = profile.user, False
+        else:
+            username = f"tg_{telegram_id}"
+            legacy = User.objects.filter(username=username).first()
+            if legacy is not None and not UserProfile.objects.filter(user=legacy).exists():
+                user, created = legacy, False
+                UserProfile.objects.create(user=user, telegram_id=telegram_id)
+            else:
+                user = User(username=username)
+                # No password: this account only exists to hold orders placed
+                # in the bot. It is upgraded when its owner signs up.
+                user.set_unusable_password()
+                user.save()
+                UserProfile.objects.create(user=user, telegram_id=telegram_id)
+                created = True
+        if not user.is_active:
+            return Response({"detail": "Not authorised."}, status=401)
+        first_name = str(data.get("first_name") or "")[:150]
+        if created and first_name:
+            user.first_name = first_name
+            user.save(update_fields=["first_name"])
 
     refresh = RefreshToken.for_user(user)
     return Response(
