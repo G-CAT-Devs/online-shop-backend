@@ -99,6 +99,7 @@ class PaymentConcurrencyTests(TransactionTestCase):
         super().tearDown()
 
     def test_concurrent_initiation_claims_only_once(self):
+        import dataclasses
         import threading
         from concurrent.futures import ThreadPoolExecutor
         from unittest.mock import patch
@@ -106,7 +107,7 @@ class PaymentConcurrencyTests(TransactionTestCase):
         from django.contrib.auth import get_user_model
         from django.test import override_settings
 
-        from shop_payments import services
+        from shop_payments import registry, services
 
         user = get_user_model().objects.create_user(username="race-owner")
         order = Order.objects.create(user=user, currency="USD", total_amount=Decimal("10"))
@@ -144,7 +145,17 @@ class PaymentConcurrencyTests(TransactionTestCase):
                 SHOP_PAYMENTS_NOWPAYMENTS_IPN_URL="https://merchant.testrealpay.com/ipn/",
                 SHOP_PAYMENTS_NOWPAYMENTS_PAY_CURRENCY="btc",
             ),
-            patch("shop_payments.gateways.create_nowpayments", side_effect=create),
+            # Patch the registry entry, not gateways.create_nowpayments: the
+            # registry captured the function at import time, so patching the
+            # module attribute would leave the real gateway in the call path.
+            patch.dict(
+                registry.GATEWAYS,
+                {
+                    "nowpayments": dataclasses.replace(
+                        registry.GATEWAYS["nowpayments"], create=create
+                    )
+                },
+            ),
         ):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 first = pool.submit(invoke)
