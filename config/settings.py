@@ -236,6 +236,12 @@ REST_FRAMEWORK = {
         "user": env("REST_THROTTLE_USER_RATE", default="1000/hour"),
         "auth_login": env("REST_THROTTLE_LOGIN_RATE", default="5/minute"),
         "auth_register": env("REST_THROTTLE_REGISTER_RATE", default="5/hour"),
+        # Browser widget bursts (per IP). The bot server keeps its own scope:
+        # sharing one IP bucket would starve real bot users behind one NAT.
+        "auth_telegram_widget": env("REST_THROTTLE_TELEGRAM_WIDGET_RATE", default="20/minute"),
+        # Bot server-to-server logins come from one service IP and burst on
+        # /start storms; size this for that deployment (env-tunable).
+        "auth_telegram_bot": env("REST_THROTTLE_TELEGRAM_BOT_RATE", default="600/minute"),
     },
     "EXCEPTION_HANDLER": "config.exception_handler.custom_exception_handler",
 }
@@ -263,6 +269,21 @@ SWAGGER_SETTINGS = {
     "LOGIN_URL": "/admin/login/",
     "LOGOUT_URL": "/swagger/logout/",
 }
+
+# --- Telegram identity (issue #26) ---
+# Bot token: also used to verify the Telegram Login Widget HMAC on the web.
+# Never expose it to clients; the widget verify happens server-side only.
+SHOP_TELEGRAM_BOT_TOKEN = env("SHOP_TELEGRAM_BOT_TOKEN", default=None) or None
+# Shared server-to-server key for POST /auth/telegram/bot-login/ (bot -> backend).
+# Sent by the bot in the X-Telegram-Bot-Key header; never sent to Telegram users.
+SHOP_TELEGRAM_BOT_LOGIN_KEY = env("SHOP_TELEGRAM_BOT_LOGIN_KEY", default=None) or None
+# Login Widget freshness: a signed payload is replayable within this window
+# by design, so keep it short (default 300s). Clock skew is a separate, small
+# tolerance for clients whose clocks run ahead (default 60s).
+SHOP_TELEGRAM_WIDGET_MAX_AGE_SECONDS = env.int("SHOP_TELEGRAM_WIDGET_MAX_AGE_SECONDS", default=300)
+SHOP_TELEGRAM_WIDGET_CLOCK_SKEW_SECONDS = env.int(
+    "SHOP_TELEGRAM_WIDGET_CLOCK_SKEW_SECONDS", default=60
+)
 
 # --- Payment Settings ---
 SANDBOX = env("SANDBOX")

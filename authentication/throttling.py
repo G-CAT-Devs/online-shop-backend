@@ -32,3 +32,13 @@ class LoginIPThrottle(AuthenticationIPThrottle):
 class RegisterIPThrottle(AuthenticationIPThrottle):
     scope = "auth_register"
     default_rate = "5/hour"
+
+
+class TelegramWidgetIPThrottle(AuthenticationIPThrottle):
+    scope = "auth_telegram_widget"
+    default_rate = "20/minute"
+
+
+class TelegramBotIPThrottle(AuthenticationIPThrottle):
+    scope = "auth_telegram_bot"
+    default_rate = "600/minute"
