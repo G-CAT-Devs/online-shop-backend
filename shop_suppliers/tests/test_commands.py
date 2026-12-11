@@ -42,6 +42,16 @@ class SyncSuppliersCommandTests(TransactionTestCase):
         call_command("sync_suppliers", *args, stdout=out)
         return out.getvalue()
 
+    def seed_snapshot(self):
+        """The import reads the snapshot table; the fetch is a separate step."""
+        SupplierProduct.objects.create(
+            provider="aix",
+            external_sku=RECORD["external_sku"],
+            last_seen_sync=uuid.uuid4(),
+            **{k: RECORD[k] for k in ("name", "description", "supplier_price", "available")},
+            supplier_stock=RECORD["supplier_stock"],
+        )
+
     def sync_patches(self, client):
         def lock_row(provider):
             return CatalogSyncLock.objects.get_or_create(provider=provider)[0]
@@ -57,9 +67,8 @@ class SyncSuppliersCommandTests(TransactionTestCase):
         SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT=25, SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW=True
     )
     def test_import_creates_inactive_product_with_margin(self):
-        locks, sync_row, service_clients, command_clients = self.sync_patches(_FakeCatalog)
-        with locks, sync_row, service_clients, command_clients:
-            output = self.run_command("--provider", "aix")
+        self.seed_snapshot()
+        output = self.run_command("--provider", "aix")
         product = Product.objects.get(slug="aix-sku-1")
         # 8.00 USDT + 25% = 10.00 USD
         self.assertEqual(product.price, Decimal("10.00"))
@@ -75,17 +84,18 @@ class SyncSuppliersCommandTests(TransactionTestCase):
         SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT=0, SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW=False
     )
     def test_no_review_activates_and_reimport_updates(self):
-        locks, sync_row, service_clients, command_clients = self.sync_patches(_FakeCatalog)
-        with locks, sync_row, service_clients, command_clients:
-            self.run_command("--provider", "aix")
-            self.run_command("--provider", "aix")
+        self.seed_snapshot()
+        self.run_command("--provider", "aix")
+        self.run_command("--provider", "aix")
         product = Product.objects.get(slug="aix-sku-1")
         self.assertTrue(product.is_active)
         self.assertEqual(product.price, Decimal("8.00"))
         self.assertEqual(Product.objects.filter(slug="aix-sku-1").count(), 1)
 
     def test_dry_run_writes_nothing(self):
-        with patch("shop_suppliers.management.commands.sync_suppliers.CLIENTS", {"aix": _FakeCatalog}):
+        with patch(
+            "shop_suppliers.management.commands.sync_suppliers.CLIENTS", {"aix": _FakeCatalog}
+        ):
             output = self.run_command("--provider", "aix", "--dry-run")
         self.assertEqual(Product.objects.count(), 0)
         self.assertEqual(SupplierProduct.objects.count(), 0)
@@ -113,7 +123,7 @@ class SyncSuppliersCommandTests(TransactionTestCase):
         )
         locks, sync_row, service_clients, command_clients = self.sync_patches(_FakeCatalog)
         with locks, sync_row, service_clients, command_clients:
-            self.run_command("--provider", "aix")
+            self.run_command("--provider", "aix", "--sync")
         self.assertFalse(SupplierProduct.objects.get(provider="aix", external_sku="gone").available)
         self.assertTrue(SupplierProduct.objects.get(provider="aix", external_sku="sku-1").available)
 

@@ -43,6 +43,28 @@ class CatalogSyncLock(models.Model):
     provider = models.CharField(max_length=16, choices=Supplier.choices, primary_key=True)
     generation = models.PositiveBigIntegerField(default=0, editable=False)
     last_successful_generation = models.PositiveBigIntegerField(default=0, editable=False)
+    # Set by the scheduled sync; keeps overlapping runs out even when a supplier
+    # request is slow (the row lock is held for the whole run).
+    last_run_at = models.DateTimeField(null=True, blank=True)
+
+
+class CatalogSyncRun(models.Model):
+    """Last outcome of the scheduled supplier -> shop catalog import per provider.
+
+    Written by the ``sync_supplier_catalog`` task so an operator can tell
+    "nothing changed" from "has not run since 09:00".
+    """
+
+    provider = models.CharField(max_length=16, choices=Supplier.choices, primary_key=True)
+    last_started_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True, default="")
+    created_count = models.PositiveIntegerField(default=0)
+    updated_count = models.PositiveIntegerField(default=0)
+    deactivated_count = models.PositiveIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"{self.provider}: {self.last_success_at or 'never'}"
 
 
 class Fulfillment(models.Model):

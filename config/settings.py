@@ -355,10 +355,15 @@ SHOP_SUPPLIERS_AKUNDING_API_KEY = env("AKUNDING_API_KEY", default=None) or None
 SHOP_SUPPLIERS_FERNET_KEY = env("SHOP_SUPPLIERS_FERNET_KEY", default=None) or None
 # Markup applied when importing supplier prices (USDT) into the shop catalog.
 SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT = env.int("SHOP_SUPPLIERS_IMPORT_MARGIN_PERCENT", default=25)
-# Imported products are inactive until an operator reviews price/stock.
+# Imported products are inactive until an operator reviews price/stock; this
+# setting can be flipped at runtime with `manage.py sync_suppliers --no-review`.
 SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW = env.bool(
     "SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW", default=True
 )
+# Scheduled catalog sync (Celery beat on the worker). Disabled unless the
+# deployment turns it on and runs both `celery worker` and `celery beat`.
+SHOP_SUPPLIERS_SYNC_ENABLED = env.bool("SHOP_SUPPLIERS_SYNC_ENABLED", default=False)
+SHOP_SUPPLIERS_SYNC_MINUTES = env.int("SHOP_SUPPLIERS_SYNC_MINUTES", default=60)
 
 # Log to stdout/stderr. Do not write rotating log files from multiple workers.
 LOGGING = {
@@ -376,6 +381,19 @@ LOGGING = {
 # --- Celery Settings ---
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", default="redis://localhost:6379/0")
+# Hourly supplier catalog sync; needs `celery beat` next to the worker.
+CELERY_BEAT_SCHEDULE = {}
+if SHOP_SUPPLIERS_SYNC_ENABLED:
+    for _provider in ("aix", "akunding"):
+        CELERY_BEAT_SCHEDULE[f"supplier-catalog-sync-{_provider}"] = {
+            "task": "shop_suppliers.sync_supplier_catalog",
+            "schedule": SHOP_SUPPLIERS_SYNC_MINUTES * 60,
+            # Each task serializes itself in the database; expires drops a
+            # backlog instead of replaying stale ticks after an outage.
+            "args": (_provider,),
+            "options": {"expires": SHOP_SUPPLIERS_SYNC_MINUTES * 60},
+        }
+    del _provider
 
 # --- Production Security ---
 SECURE_SSL_REDIRECT = env("SECURE_SSL_REDIRECT")
