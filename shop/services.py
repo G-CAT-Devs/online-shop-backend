@@ -305,3 +305,37 @@ def adjust_stock(*, product, delta, actor, note):
             actor=actor,
             note=note.strip(),
         )
+
+
+def set_available_stock(*, product, target, actor, note):
+    """Set sellable stock to ``target`` for an external catalog sync.
+
+    The update is a delta inside a transaction with a row lock, so a
+    concurrent reservation cannot be lost: the delta is computed from the
+    locked row and applied atomically. Every change is an audited
+    ``InventoryMovement``. Returns the applied delta (0 when unchanged).
+    """
+    if isinstance(target, bool) or not isinstance(target, int) or target < 0 or target > MAX_STOCK:
+        raise DjangoValidationError("Target stock must be a non-negative integer in range.")
+    if not note or not note.strip():
+        raise DjangoValidationError("A reason for the stock change is required.")
+    with transaction.atomic():
+        locked = Product.objects.select_for_update().get(pk=product.pk)
+        delta = target - locked.stock_quantity
+        if delta == 0:
+            return 0
+        if delta > 0 and locked.stock_quantity > MAX_STOCK - delta - locked.committed_quantity:
+            raise DjangoValidationError("Target exceeds stock capacity.")
+        changed = Product.objects.filter(pk=locked.pk).update(
+            stock_quantity=target, updated_at=timezone.now()
+        )
+        if changed != 1:
+            raise DjangoValidationError("Product disappeared during the stock change.")
+        InventoryMovement.objects.create(
+            product_id=locked.pk,
+            kind=InventoryMovement.Kind.ADJUSTMENT,
+            delta=delta,
+            actor=actor,
+            note=note.strip(),
+        )
+        return delta

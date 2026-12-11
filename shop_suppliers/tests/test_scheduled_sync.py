@@ -35,7 +35,7 @@ class ImportTests(TestCase):
         snapshot()
         counts = import_available_products("aix", require_review=True)
         product = Product.objects.get(slug="aix-sku-1")
-        self.assertEqual(counts, {"created": 1, "updated": 0, "deactivated": 0})
+        self.assertEqual(counts, {"created": 1, "updated": 0, "deactivated": 0, "stock_changed": 0})
         self.assertEqual(product.price, Decimal("10.00"))
         self.assertEqual(product.currency, "USD")
         self.assertEqual(product.provider, "aix")
@@ -57,7 +57,7 @@ class ImportTests(TestCase):
 
         counts = import_available_products("aix", require_review=False, deactivate_missing=True)
 
-        self.assertEqual(counts, {"created": 0, "updated": 1, "deactivated": 1})
+        self.assertEqual(counts, {"created": 0, "updated": 1, "deactivated": 1, "stock_changed": 0})
         self.assertTrue(Product.objects.get(slug="aix-kept").is_active)
         self.assertFalse(Product.objects.get(slug="aix-gone").is_active)
 
@@ -66,6 +66,54 @@ class ImportTests(TestCase):
         import_available_products("akunding", require_review=False)
         import_available_products("aix", require_review=False, deactivate_missing=True)
         self.assertTrue(Product.objects.get(slug="akunding-other").is_active)
+
+    def test_sync_stock_mirrors_supplier_stock_as_audited_delta(self):
+        from shop.models import InventoryMovement
+
+        snapshot(price="8.00")
+        import_available_products("aix", require_review=False)
+        product = Product.objects.get(slug="aix-sku-1")
+        self.assertEqual(product.stock_quantity, 0)
+
+        counts = import_available_products("aix", require_review=False, sync_stock=True)
+
+        product.refresh_from_db()
+        self.assertEqual(product.stock_quantity, 5)
+        self.assertEqual(counts["stock_changed"], 1)
+        movement = InventoryMovement.objects.get(kind="adjustment")
+        self.assertEqual(movement.delta, 5)
+        self.assertIn("supplier sync", movement.note)
+
+        # Supplier stock drops: the delta is negative and audited.
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=2)
+        import_available_products("aix", require_review=False, sync_stock=True)
+        product.refresh_from_db()
+        self.assertEqual(product.stock_quantity, 2)
+        self.assertEqual(InventoryMovement.objects.filter(kind="adjustment").count(), 2)
+
+        # Unchanged supplier stock writes nothing.
+        counts = import_available_products("aix", require_review=False, sync_stock=True)
+        self.assertEqual(counts["stock_changed"], 0)
+
+    def test_stock_sync_never_overwrites_a_concurrent_reservation(self):
+        from shop.models import InventoryMovement
+
+        snapshot()
+        import_available_products("aix", require_review=False, sync_stock=True)
+        product = Product.objects.get(slug="aix-sku-1")
+        # Simulate a sale between the snapshot read and the stock write: the
+        # product now has 3 sellable and 2 committed units.
+        Product.objects.filter(pk=product.pk).update(stock_quantity=3, committed_quantity=2)
+
+        import_available_products("aix", require_review=False, sync_stock=True)
+
+        product.refresh_from_db()
+        # The target (5) is applied on top of the reserved row, not by
+        # overwriting it with a value read earlier.
+        self.assertEqual(product.stock_quantity, 5)
+        self.assertEqual(product.committed_quantity, 2)
+        # Only the 3 -> 5 correction is audited; the first sync already had 5.
+        self.assertEqual(InventoryMovement.objects.filter(kind="adjustment").count(), 1)
 
     def test_slug_is_deterministic_and_bounded(self):
         self.assertEqual(slug_for("aix", "A 1/x"), "aix-a-1-x")
