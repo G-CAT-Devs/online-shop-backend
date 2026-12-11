@@ -30,7 +30,10 @@ until reviewed. Products are grouped under the `ai-subscriptions` category.
 Re-running updates existing products by slug (`<provider>-<sku>`); supplier
 entries that disappear are marked unavailable in the snapshot table. With
 `--deactivate-missing` (and in the scheduled sync) their shop products are
-deactivated, never deleted.
+deactivated, never deleted. With `--sync-stock` (and in the scheduled sync) the
+supplier's stock becomes the sellable stock through the audited
+`shop.services.set_available_stock` delta, so a concurrent sale is never
+overwritten; without it stock stays a manual admin decision.
 
 ## Keeping the catalog up to date (scheduled sync)
 
@@ -97,7 +100,7 @@ from shop_suppliers.services import sync_catalog
 
 catalog = AixClient().list_products()  # response is normalized; no persistence
 balance = AkundingClient().get_balance()  # Decimal plus explicit USDT
-count = sync_catalog('aix')  # network GET then isolated snapshot transaction
+count = sync_catalog("aix")  # network GET then isolated snapshot transaction
 ```
 
 Clients use fixed HTTPS hosts and path allowlists, do not follow redirects, never send credentials in the URL, limit response bytes and retries, use 3-second connection and 8-second read inactivity timeouts, never surface raw provider bodies or keys through errors, and do not perform automatic FX. **These timeouts are not a hard wall-clock deadline**: DNS resolution and a slow trickle of bytes may exceed them. Run the calls in an isolated worker with an externally enforced time/resource limit and ensure the worker is actually terminated on deadline; do not invoke them on a customer-facing request thread. No worker/task is provided here. Keep Django `DEBUG=False`; Django's sensitive-variable filters redact decorated internal stack frames only with `DEBUG=False`, and cannot redact locals of an undecorated caller. Disable or independently scrub traceback-local capture and request/response capture in APM, worker crash reporters, logs and other third-party tooling. Use only a verified outbound HTTPS path. `balance` and supplier catalog cost/stock are operator-only; this app exposes neither as an HTTP API.

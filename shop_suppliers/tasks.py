@@ -59,10 +59,13 @@ def sync_supplier_catalog(provider: str) -> str:
         return f"{provider}: skipped (ran or running within {MIN_INTERVAL})"
     try:
         sync_catalog(provider)
+        # With review required, newly created products stay inactive; stock is
+        # still mirrored so a reviewed activation never shows "0 in stock".
         counts = import_available_products(
             provider,
             require_review=settings.SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW,
             deactivate_missing=True,
+            sync_stock=True,
         )
     except SyncSuperseded:
         return f"{provider}: superseded by a newer sync"

@@ -61,6 +61,14 @@ class Command(BaseCommand):
             help="Deactivate shop products that disappeared from the supplier catalog.",
         )
         parser.add_argument(
+            "--sync-stock",
+            action="store_true",
+            help=(
+                "Mirror supplier stock into sellable stock (audited delta). "
+                "Without it, stock stays a manual admin decision."
+            ),
+        )
+        parser.add_argument(
             "--allow-sqlite-dev-sync",
             action="store_true",
             help=(
@@ -81,6 +89,7 @@ class Command(BaseCommand):
                 allow_sqlite_dev_sync=options["allow_sqlite_dev_sync"],
                 do_sync=options["sync"],
                 deactivate_missing=options["deactivate_missing"],
+                sync_stock=options["sync_stock"],
             )
 
     def _provider(
@@ -92,6 +101,7 @@ class Command(BaseCommand):
         allow_sqlite_dev_sync=False,
         do_sync=False,
         deactivate_missing=False,
+        sync_stock=False,
     ):
         label = provider.upper()
         started_at = timezone.now()
@@ -119,6 +129,7 @@ class Command(BaseCommand):
                 provider,
                 require_review=require_review,
                 deactivate_missing=deactivate_missing,
+                sync_stock=sync_stock,
             )
         except SupplierConfigurationError:
             raise CommandError(
@@ -134,10 +145,15 @@ class Command(BaseCommand):
 
         record_run(provider, started_at=started_at, counts=counts)
         mode = "inactive (review required)" if require_review else "active"
+        stock_note = (
+            f"{counts.get('stock_changed', 0)} stock levels updated from the supplier."
+            if sync_stock
+            else "Supplier stock was not applied; set shop stock in admin."
+        )
         self.stdout.write(
             self.style.SUCCESS(
                 f"[{label}] Imported {counts['created']} new and {counts['updated']} "
                 f"existing products ({mode}); {counts['deactivated']} deactivated. "
-                "Supplier stock is advisory; set shop stock in admin."
+                f"{stock_note}"
             )
         )

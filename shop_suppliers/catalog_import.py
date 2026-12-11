@@ -1,10 +1,11 @@
 """Supplier snapshot -> shop catalog import, shared by the CLI and the schedule.
 
 The snapshot table (``SupplierProduct``) is written by ``services.sync_catalog``;
-this module mirrors it into ``shop.Product``. It never copies supplier stock into
-``Product.stock_quantity`` (that stays an operator decision) and never touches
-prices of products that disappeared from the supplier catalog except by
-deactivating them.
+this module mirrors it into ``shop.Product``. With ``sync_stock`` the supplier's
+stock becomes the sellable stock through the audited ``shop.services`` entry
+point (a locked delta, so a concurrent sale is never overwritten); otherwise
+stock stays an operator decision. Prices of products that disappeared from the
+supplier catalog are never touched, only deactivation applies.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from shop.models import Category, Product
+from shop.services import set_available_stock
 from shop_suppliers.models import SupplierProduct
 
 CATEGORY_SLUG = "ai-subscriptions"
@@ -36,13 +38,17 @@ def selling_price(supplier_price):
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def import_available_products(provider, *, require_review, deactivate_missing=False):
+def import_available_products(
+    provider, *, require_review, deactivate_missing=False, sync_stock=False
+):
     """Import/refresh the shop products for one provider's available snapshot.
 
-    Returns ``{"created", "updated", "deactivated"}`` counts. A supplier entry
-    that is no longer available is never deleted; its shop product is only
-    deactivated when ``deactivate_missing`` is set (the scheduled sync does
-    that so the storefront reflects the supplier catalog).
+    Returns ``{"created", "updated", "deactivated", "stock_changed"}`` counts.
+    A supplier entry that is no longer available is never deleted; its shop
+    product is only deactivated when ``deactivate_missing`` is set (the
+    scheduled sync does that so the storefront reflects the supplier catalog).
+    ``sync_stock`` copies the supplier stock onto existing products as an
+    audited delta (new products get their stock on the next run).
     """
     products = [
         {
@@ -50,12 +56,13 @@ def import_available_products(provider, *, require_review, deactivate_missing=Fa
             "name": snapshot.name,
             "description": snapshot.description,
             "supplier_price": snapshot.supplier_price,
+            "supplier_stock": snapshot.supplier_stock,
         }
         for snapshot in SupplierProduct.objects.filter(provider=provider, available=True).order_by(
             "external_sku"
         )
     ]
-    counts = {"created": 0, "updated": 0, "deactivated": 0}
+    counts = {"created": 0, "updated": 0, "deactivated": 0, "stock_changed": 0}
     seen_slugs = set()
     with transaction.atomic():
         category, _ = Category.objects.get_or_create(
@@ -75,8 +82,19 @@ def import_available_products(provider, *, require_review, deactivate_missing=Fa
                 "external_sku": snapshot["external_sku"][:200],
                 "is_active": False if require_review else True,
             }
-            _product, is_new = Product.objects.update_or_create(slug=slug, defaults=defaults)
+            product, is_new = Product.objects.update_or_create(slug=slug, defaults=defaults)
             counts["created" if is_new else "updated"] += 1
+            if sync_stock and not is_new:
+                # Supplier stock becomes sellable stock, applied as an audited
+                # delta under a row lock (never overwrites a concurrent sale).
+                delta = set_available_stock(
+                    product=product,
+                    target=int(snapshot["supplier_stock"]),
+                    actor=None,
+                    note=f"supplier sync {provider}",
+                )
+                if delta:
+                    counts["stock_changed"] += 1
         if deactivate_missing:
             counts["deactivated"] = (
                 Product.objects.filter(provider=provider, is_active=True)
