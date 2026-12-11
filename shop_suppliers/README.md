@@ -28,8 +28,36 @@ advisory and is **never** copied into `shop.Product.stock_quantity`: an operator
 sets sellable stock in the admin. Imported products stay inactive by default
 until reviewed. Products are grouped under the `ai-subscriptions` category.
 Re-running updates existing products by slug (`<provider>-<sku>`); supplier
-entries that disappear are marked unavailable in the snapshot table but shop
-products are not deleted automatically.
+entries that disappear are marked unavailable in the snapshot table. With
+`--deactivate-missing` (and in the scheduled sync) their shop products are
+deactivated, never deleted.
+
+## Keeping the catalog up to date (scheduled sync)
+
+`shop_suppliers.tasks.sync_supplier_catalog` runs `sync_catalog` and then imports
+the fresh snapshot. It is scheduled by Celery beat when the deployment enables it:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `SHOP_SUPPLIERS_SYNC_ENABLED` | `False` | Register the hourly beat entries |
+| `SHOP_SUPPLIERS_SYNC_MINUTES` | `60` | Interval between runs (per provider) |
+
+The deployment must run **both** `celery worker` and `celery beat`. Each run is
+serialized per provider with a database row lock (a concurrent tick skips, it
+never hits the supplier twice) and a 30-minute cooldown. Outcomes are recorded in
+`CatalogSyncRun` (last success/error, created/updated/deactivated counts), so an
+operator can tell "nothing changed" from "has not run".
+
+Imported products follow `SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW` (default `True`:
+new products stay inactive until reviewed). Run
+`python manage.py sync_suppliers --provider all --no-review --deactivate-missing`
+once to activate the current catalog without changing the deployment default.
+
+Without Celery, the same work can be a cron entry on the host:
+
+```shell
+python manage.py sync_suppliers --provider all --sync --deactivate-missing
+```
 
 
 ## Official sources and money
