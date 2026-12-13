@@ -35,6 +35,18 @@ supplier's stock becomes the sellable stock through the audited
 `shop.services.set_available_stock` delta, so a concurrent sale is never
 overwritten; without it stock stays a manual admin decision.
 
+Zero supplier stock is handled **unconditionally**, independently of
+`--deactivate-missing`: a snapshot row with `supplier_stock <= 0` never creates a
+`shop.Product`, and an existing product for such a row is hidden
+(`is_active=False`) — an active product with no supplier stock cannot be sold.
+Nothing is deleted (`OrderItem.product` and `InventoryMovement.product` are
+`on_delete=PROTECT`, and hiding is reversible), so when the supplier stock comes
+back above zero the product is created if it was missing and re-activated
+(`is_active=True` unless `SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW`, which keeps it
+inactive until reviewed). Zero-stock products are skipped by the stock mirror
+and re-synchronized when they return; the `deactivated` count in
+`CatalogSyncRun` includes this hiding (only the active → inactive transition).
+
 ## Keeping the catalog up to date (scheduled sync)
 
 `shop_suppliers.tasks.sync_supplier_catalog` runs `sync_catalog` and then imports
@@ -48,7 +60,8 @@ the fresh snapshot. It is scheduled by Celery beat when the deployment enables i
 The deployment must run **both** `celery worker` and `celery beat`. Each run is
 serialized per provider with a database row lock (a concurrent tick skips, it
 never hits the supplier twice) and a 30-minute cooldown. Outcomes are recorded in
-`CatalogSyncRun` (last success/error, created/updated/deactivated counts), so an
+`CatalogSyncRun` (last success/error, created/updated/deactivated counts, where
+`deactivated` covers both vanished SKUs and zero-stock hiding), so an
 operator can tell "nothing changed" from "has not run".
 
 Imported products follow `SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW` (default `True`:

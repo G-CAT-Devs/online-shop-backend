@@ -14,14 +14,14 @@ from shop_suppliers.catalog_import import import_available_products, record_run,
 from shop_suppliers.models import CatalogSyncLock, CatalogSyncRun, SupplierProduct
 
 
-def snapshot(provider="aix", sku="sku-1", price="8.00", available=True):
+def snapshot(provider="aix", sku="sku-1", price="8.00", available=True, stock=5):
     return SupplierProduct.objects.create(
         provider=provider,
         external_sku=sku,
         name=f"Product {sku}",
         description="One month",
         supplier_price=Decimal(price),
-        supplier_stock=5,
+        supplier_stock=stock,
         available=available,
         last_seen_sync=uuid.uuid4(),
     )
@@ -65,6 +65,84 @@ class ImportTests(TestCase):
         snapshot(provider="akunding", sku="other")
         import_available_products("akunding", require_review=False)
         import_available_products("aix", require_review=False, deactivate_missing=True)
+        self.assertTrue(Product.objects.get(slug="akunding-other").is_active)
+
+    def test_zero_stock_snapshot_creates_no_product(self):
+        snapshot(stock=0)
+        counts = import_available_products("aix", require_review=False)
+        self.assertEqual(counts, {"created": 0, "updated": 0, "deactivated": 0, "stock_changed": 0})
+        self.assertFalse(Product.objects.exists())
+
+    def test_zero_stock_snapshot_does_not_revive_a_hidden_product(self):
+        # A product that was imported earlier must stay hidden while stock is 0.
+        snapshot(stock=5)
+        import_available_products("aix", require_review=False)
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=0)
+
+        counts = import_available_products("aix", require_review=False)
+
+        self.assertEqual(counts, {"created": 0, "updated": 0, "deactivated": 1, "stock_changed": 0})
+        product = Product.objects.get(slug="aix-sku-1")
+        self.assertFalse(product.is_active)
+        # Hiding is not a delete: the row still exists (PROTECTed by order items).
+        self.assertEqual(Product.objects.count(), 1)
+
+    def test_zero_stock_hiding_is_independent_of_deactivate_missing(self):
+        snapshot(stock=0)
+        snapshot(sku="kept", stock=5)
+        import_available_products("aix", require_review=False, deactivate_missing=False)
+        self.assertFalse(Product.objects.filter(slug="aix-sku-1").exists())
+        self.assertTrue(Product.objects.get(slug="aix-kept").is_active)
+
+    def test_restored_stock_reactivates_the_product(self):
+        snapshot(stock=5)
+        import_available_products("aix", require_review=False)
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=0)
+        import_available_products("aix", require_review=False)
+        self.assertFalse(Product.objects.get(slug="aix-sku-1").is_active)
+
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=4)
+        counts = import_available_products("aix", require_review=False)
+
+        self.assertEqual(counts, {"created": 0, "updated": 1, "deactivated": 0, "stock_changed": 0})
+        self.assertTrue(Product.objects.get(slug="aix-sku-1").is_active)
+
+    def test_restored_stock_with_require_review_stays_inactive(self):
+        snapshot(stock=5)
+        import_available_products("aix", require_review=False)
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=0)
+        import_available_products("aix", require_review=False)
+        self.assertFalse(Product.objects.get(slug="aix-sku-1").is_active)
+
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=3)
+        counts = import_available_products("aix", require_review=True)
+
+        self.assertEqual(counts, {"created": 0, "updated": 1, "deactivated": 0, "stock_changed": 0})
+        self.assertFalse(Product.objects.get(slug="aix-sku-1").is_active)
+
+    def test_restored_stock_creates_the_product_when_it_was_never_imported(self):
+        # The zero-stock run created nothing; the return has to create it.
+        snapshot(stock=0)
+        import_available_products("aix", require_review=False)
+        self.assertFalse(Product.objects.exists())
+
+        SupplierProduct.objects.filter(external_sku="sku-1").update(supplier_stock=7)
+        counts = import_available_products("aix", require_review=False)
+
+        self.assertEqual(counts, {"created": 1, "updated": 0, "deactivated": 0, "stock_changed": 0})
+        self.assertTrue(Product.objects.get(slug="aix-sku-1").is_active)
+
+    def test_zero_stock_hiding_does_not_touch_another_provider(self):
+        snapshot(provider="akunding", sku="other")
+        import_available_products("akunding", require_review=False)
+        self.assertTrue(Product.objects.get(slug="akunding-other").is_active)
+
+        # aix has a zero-stock SKU only; its sweep must not hide the akunding row.
+        snapshot(provider="aix", sku="mine", stock=0)
+        counts = import_available_products("aix", require_review=False, deactivate_missing=True)
+
+        self.assertEqual(counts, {"created": 0, "updated": 0, "deactivated": 0, "stock_changed": 0})
+        self.assertFalse(Product.objects.filter(provider="aix").exists())
         self.assertTrue(Product.objects.get(slug="akunding-other").is_active)
 
     def test_sync_stock_mirrors_supplier_stock_as_audited_delta(self):
