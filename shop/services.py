@@ -90,6 +90,64 @@ def order_request_digest(items):
     return hashlib.sha256(encoded).hexdigest()
 
 
+# A wallet top-up is an order with no catalog items. It must never collide with
+# a real product order under the same idempotency key, and it carries no stock.
+TOPUP_MARKER = "wallet-topup"
+
+
+def topup_request_digest(amount, currency):
+    encoded = f"{TOPUP_MARKER}:{currency}:{amount}".encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def create_topup_order(*, user, amount, currency, key):
+    """A payable order that only credits the wallet once the gateway confirms.
+
+    No product, no stock, no inventory movement: the money is real only after the
+    payment is settled by the same audited ledger every product order uses.
+    """
+    from .models import validate_amount
+
+    validate_amount(amount, currency, "amount")
+    amount = Decimal(amount)
+    if amount <= 0:
+        raise serializers.ValidationError({"amount": "The amount must be positive."})
+    key_digest = idempotency_key_digest(key)
+    request_digest = topup_request_digest(amount, currency)
+    return _retry_sqlite_busy(
+        lambda: _create_topup_once(user, amount, currency, key_digest, request_digest)
+    )
+
+
+def _create_topup_once(user, amount, currency, key_digest, request_digest):
+    with transaction.atomic():
+        try:
+            with transaction.atomic():
+                claim = OrderIdempotency.objects.create(
+                    user=user, key_digest=key_digest, request_digest=request_digest
+                )
+            created = True
+        except IntegrityError:
+            claim = (
+                OrderIdempotency.objects.select_for_update()
+                .filter(user=user, key_digest=key_digest)
+                .first()
+            )
+            if claim is None:
+                raise
+            created = False
+        if not created:
+            if claim.request_digest != request_digest:
+                raise Conflict("Idempotency-Key was already used for a different request.")
+            if claim.order_id is None:
+                raise Conflict("The top-up request is not available; contact support.")
+            return claim.order, False
+        order = Order.objects.create(user=user, currency=currency, total_amount=amount)
+        claim.order = order
+        claim.save(update_fields=["order", "updated_at"])
+        return order, True
+
+
 def create_order(*, user, items, key):
     """Reserve every line or none. Replays bypass current catalog/stock checks."""
     # Validate here as well as in the HTTP serializer so direct service callers

@@ -12,8 +12,9 @@ from .serializers import (
     OrderCreateSerializer,
     OrderSerializer,
     ProductSerializer,
+    TopupCreateSerializer,
 )
-from .services import cancel_order, create_order
+from .services import cancel_order, create_order, create_topup_order
 
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
@@ -62,6 +63,22 @@ class OrderViewSet(mixins.CreateModelMixin, viewsets.ReadOnlyModelViewSet):
         order, created = create_order(
             user=request.user,
             items=serializer.validated_data["items"],
+            key=request.headers.get("Idempotency-Key"),
+        )
+        return Response(
+            OrderSerializer(order, context=self.get_serializer_context()).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=["post"], url_path="topups")
+    def topups(self, request):
+        """Create a custom-amount wallet top-up order; payment still uses normal gateways."""
+        serializer = TopupCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order, created = create_topup_order(
+            user=request.user,
+            amount=serializer.validated_data["amount"],
+            currency=serializer.validated_data["currency"],
             key=request.headers.get("Idempotency-Key"),
         )
         return Response(

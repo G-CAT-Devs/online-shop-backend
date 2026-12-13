@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from .models import Category, Order, OrderItem, Product
@@ -84,3 +86,15 @@ class OrderCreateSerializer(StrictSerializer):
         if len(set(products)) != len(products):
             raise serializers.ValidationError("Each product may only appear once.")
         return items
+
+
+class TopupCreateSerializer(StrictSerializer):
+    """A wallet top-up: the customer names the amount, the server never guesses."""
+
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("1"))
+    currency = serializers.ChoiceField(choices=["USD", "IRT"], default="USD")
+
+    def validate_amount(self, amount):
+        if amount != amount.quantize(Decimal("0.01")):
+            raise serializers.ValidationError("At most two decimal places.")
+        return amount
