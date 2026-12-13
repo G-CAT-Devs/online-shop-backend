@@ -35,6 +35,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "slug",
             "description",
             "brand",
+            "product_type",
             "kind",
             "price",
             "currency",

@@ -365,6 +365,18 @@ SHOP_SUPPLIERS_IMPORT_REQUIRE_REVIEW = env.bool(
 SHOP_SUPPLIERS_SYNC_ENABLED = env.bool("SHOP_SUPPLIERS_SYNC_ENABLED", default=False)
 SHOP_SUPPLIERS_SYNC_MINUTES = env.int("SHOP_SUPPLIERS_SYNC_MINUTES", default=60)
 
+# --- Catalogue enrichment (OmniRoute) ---
+# The base URL and model are deployment configuration; the API key and the model
+# are overridable at runtime in the admin (Shop settings), so an operator can
+# change them without a redeploy. These are the defaults when the database row
+# is empty. Keys are never rendered back to a client.
+SHOP_ENRICH_LLM_BASE_URL = env(
+    "SHOP_ENRICH_LLM_BASE_URL", default="https://api.gcat.ir/v1"
+)
+SHOP_ENRICH_LLM_MODEL = env("SHOP_ENRICH_LLM_MODEL", default="")
+SHOP_ENRICH_LLM_API_KEY = env("SHOP_ENRICH_LLM_API_KEY", default="")
+SHOP_ENRICH_LLM_TIMEOUT_SECONDS = env.int("SHOP_ENRICH_LLM_TIMEOUT_SECONDS", default=45)
+
 # Log to stdout/stderr. Do not write rotating log files from multiple workers.
 LOGGING = {
     "version": 1,
