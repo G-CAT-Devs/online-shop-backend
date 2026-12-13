@@ -74,6 +74,13 @@ class WalletTransaction(models.Model):
             models.CheckConstraint(
                 name="wallet_tx_nonzero", condition=~models.Q(amount=0)
             ),
+            # A paid order may credit a wallet at most once, whatever the gateway
+            # does with callbacks: the database is the final exactly-once guard.
+            models.UniqueConstraint(
+                fields=["order", "kind"],
+                condition=models.Q(order__isnull=False, kind="deposit"),
+                name="wallet_one_deposit_per_order",
+            ),
         ]
 
     def __str__(self):

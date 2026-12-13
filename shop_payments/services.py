@@ -497,6 +497,9 @@ def _after_paid(payment_id):
         order = Order.objects.filter(pk=order_id).first()
         if order is None or order.status != "paid":
             return
+        if not order.items.exists():
+            _credit_wallet_for_topup(order)
+            return
         from shop_suppliers.auto_delivery import deliver_paid_order
 
         summary = deliver_paid_order(order)
@@ -504,4 +507,49 @@ def _after_paid(payment_id):
             logger.info("auto-delivery for order %s: %s", order_id, summary)
     except Exception:  # noqa: BLE001 - never break the payment response
         logger.exception("auto-delivery could not run for payment %s", payment_id)
+
+
+def _credit_wallet_for_topup(order):
+    """Credit the wallet for a paid top-up order exactly once.
+
+    The ledger row is unique per order, so a replayed callback or a second
+    confirmation cannot credit twice. The order is already paid at this point;
+    a failure here is logged and left to reconciliation, never raised.
+    """
+    from shop.models import OrderIdempotency
+    from shop.services import topup_request_digest
+    from wallet.models import WalletTransaction
+    from wallet.services import adjust_balance, get_wallet
+
+    # An empty order is only a top-up if it was created as one: an order whose
+    # items were all removed by an operator must never become free wallet money.
+    claim = (
+        OrderIdempotency.objects.filter(order=order)
+        .values_list("request_digest", flat=True)
+        .first()
+    )
+    if claim != topup_request_digest(order.total_amount, order.currency):
+        logger.warning("order %s is empty but not a top-up; not crediting", order.pk)
+        return
+    if WalletTransaction.objects.filter(order=order, kind=WalletTransaction.Kind.DEPOSIT).exists():
+        return
+    wallet = get_wallet(order.user)
+    try:
+        adjust_balance(
+            wallet=wallet,
+            amount=order.total_amount,
+            kind=WalletTransaction.Kind.DEPOSIT,
+            actor=None,
+            note=f"wallet top-up {order.pk}",
+            order=order,
+        )
+    except Exception:
+        # A concurrent payment replay may race at this point; the unique ledger
+        # constraint is the final exactly-once guard. Never fail a paid response.
+        if WalletTransaction.objects.filter(
+            order=order, kind=WalletTransaction.Kind.DEPOSIT
+        ).exists():
+            return
+        raise
+    logger.info("wallet %s credited for top-up order %s", wallet.pk, order.pk)
 
