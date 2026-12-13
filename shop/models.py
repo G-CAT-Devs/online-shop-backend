@@ -68,6 +68,64 @@ class Category(BaseModel):
         return self.name
 
 
+class ShopSetting(models.Model):
+    """Runtime-editable shop configuration, changed by staff in the Django admin.
+
+    The enrichment API key is stored as plain text **because the operator asked
+    for exactly that**: it is a service credential for our own gateway, it is
+    never returned by a public API, and it is masked in the admin list. Never put
+    a customer secret here.
+    """
+
+    class Key(models.TextChoices):
+        ENRICH_BASE_URL = "enrich_base_url", "Enrichment base URL"
+        ENRICH_MODEL = "enrich_model", "Enrichment model"
+        ENRICH_API_KEY = "enrich_api_key", "Enrichment API key"
+
+    key = models.CharField(max_length=64, choices=Key.choices, unique=True)
+    value = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["key"]
+        verbose_name = "shop setting"
+        verbose_name_plural = "shop settings"
+
+    def __str__(self):
+        # Never render the key's value in a repr, a list or a log line.
+        if self.key == self.Key.ENRICH_API_KEY:
+            return f"{self.get_key_display()}: {'set' if self.value else 'not set'}"
+        return f"{self.get_key_display()}: {self.value}"
+
+    @classmethod
+    def get(cls, key, default=""):
+        value = cls.objects.filter(key=key).values_list("value", flat=True).first()
+        return default if value in (None, "") else value
+
+    @classmethod
+    def put(cls, key, value):
+        setting, _ = cls.objects.update_or_create(key=key, defaults={"value": value or ""})
+        return setting
+
+
+class LearnedBrand(models.Model):
+    """A brand name the LLM created, reused so it is never paid for twice."""
+
+    name = models.CharField(max_length=60, unique=True)
+    product_type = models.CharField(max_length=80, blank=True, default="")
+    confidence = models.FloatField(default=0.0)
+    sample_product = models.CharField(max_length=200, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "learned brand"
+        verbose_name_plural = "learned brands"
+
+    def __str__(self):
+        return self.name
+
+
 class Product(BaseModel):
     class Kind(models.TextChoices):
         SUBSCRIPTION = "subscription", "Subscription"
@@ -86,6 +144,9 @@ class Product(BaseModel):
     # supplier name on import and editable by an operator; empty means unknown,
     # which the storefront shows as "other" rather than guessing.
     brand = models.CharField(max_length=60, blank=True, default="", db_index=True)
+    # The form of what is sold ("subscription", "redeem link", "CDK"), filled by
+    # the keyword table or the LLM fallback; empty means not classified yet.
+    product_type = models.CharField(max_length=80, blank=True, default="", db_index=True)
     kind = models.CharField(max_length=16, choices=Kind.choices)
     price = models.DecimalField(
         max_digits=18,

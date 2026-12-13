@@ -5,8 +5,65 @@ from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import path, reverse
 
-from .models import Category, InventoryMovement, Order, OrderItem, Product
+from .models import (
+    Category,
+    InventoryMovement,
+    LearnedBrand,
+    Order,
+    OrderItem,
+    Product,
+    ShopSetting,
+)
 from .services import adjust_stock
+
+
+class ShopSettingForm(forms.ModelForm):
+    """Mask the API key in admin; blank-on-edit means keep the saved value."""
+
+    class Meta:
+        model = ShopSetting
+        fields = "__all__"
+        widgets = {"value": forms.PasswordInput(render_value=False)}
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance.key == ShopSetting.Key.ENRICH_API_KEY:
+            value = cleaned.get("value")
+            if not value and self.instance.pk:
+                cleaned["value"] = ShopSetting.objects.get(pk=self.instance.pk).value
+        return cleaned
+
+
+@admin.register(ShopSetting)
+class ShopSettingAdmin(admin.ModelAdmin):
+    form = ShopSettingForm
+    list_display = ["key", "masked_value", "updated_at"]
+    readonly_fields = ["updated_at"]
+    fields = ["key", "value", "updated_at"]
+
+    @admin.display(description="Value")
+    def masked_value(self, obj):
+        if obj.key == ShopSetting.Key.ENRICH_API_KEY:
+            return "••••••••" if obj.value else "not set"
+        return obj.value[:100]
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        if obj.key == ShopSetting.Key.ENRICH_API_KEY and obj.value:
+            messages.warning(
+                request,
+                "طبق درخواست شما API key به‌صورت plain text در دیتابیس ذخیره می‌شود.",
+            )
+        super().save_model(request, obj, form, change)
+
+
+@admin.register(LearnedBrand)
+class LearnedBrandAdmin(admin.ModelAdmin):
+    list_display = ["name", "product_type", "confidence", "sample_product", "created_at"]
+    search_fields = ["name", "sample_product"]
+    readonly_fields = ["created_at"]
 
 
 @admin.register(Category)
@@ -30,9 +87,19 @@ class StockAdjustmentForm(forms.Form):
 
 @admin.register(Product)
 class ProductAdmin(admin.ModelAdmin):
-    list_display = ["name", "category", "kind", "price", "currency", "stock_quantity", "is_active"]
-    list_filter = ["is_active", "category", "kind", "currency", "provider"]
-    search_fields = ["name", "slug", "external_sku"]
+    list_display = [
+        "name",
+        "brand",
+        "product_type",
+        "category",
+        "kind",
+        "price",
+        "currency",
+        "stock_quantity",
+        "is_active",
+    ]
+    list_filter = ["is_active", "category", "kind", "currency", "provider", "brand"]
+    search_fields = ["name", "slug", "external_sku", "brand", "product_type"]
     prepopulated_fields = {"slug": ["name"]}
     readonly_fields = ["stock_quantity", "committed_quantity", "stock_adjustment"]
 
