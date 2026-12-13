@@ -43,12 +43,26 @@ def import_available_products(
 ):
     """Import/refresh the shop products for one provider's available snapshot.
 
+    Zero-stock policy — unconditional, independent of ``deactivate_missing``
+    (an active product with no supplier stock cannot be sold anyway):
+
+    * a snapshot row with ``supplier_stock <= 0`` never creates a ``Product``;
+    * an existing ``Product`` for such a row is hidden (``is_active=False``) and
+      counted in ``deactivated``; nothing is deleted (``OrderItem.product`` and
+      ``InventoryMovement.product`` are ``on_delete=PROTECT`` and hiding is
+      reversible);
+    * when the supplier stock returns above zero the product is created if it
+      was missing and re-activated (``is_active=True`` unless
+      ``require_review=True``, which stays inactive until reviewed).
+
     Returns ``{"created", "updated", "deactivated", "stock_changed"}`` counts.
     A supplier entry that is no longer available is never deleted; its shop
     product is only deactivated when ``deactivate_missing`` is set (the
     scheduled sync does that so the storefront reflects the supplier catalog).
     ``sync_stock`` copies the supplier stock onto existing products as an
-    audited delta (new products get their stock on the next run).
+    audited delta (new products get their stock on the next run). Hidden
+    zero-stock products are skipped by the stock mirror: they cannot be sold,
+    and their sellable stock is re-synchronized when they come back.
     """
     products = [
         {
@@ -71,6 +85,14 @@ def import_available_products(
         for snapshot in products:
             slug = slug_for(provider, snapshot["external_sku"])
             seen_slugs.add(slug)
+            if snapshot["supplier_stock"] <= 0:
+                # No stock at the supplier: never create the product, and hide
+                # an existing one. Only the active -> inactive transition is
+                # counted, so repeated runs do not inflate the report.
+                counts["deactivated"] += Product.objects.filter(
+                    provider=provider, slug=slug, is_active=True
+                ).update(is_active=False)
+                continue
             defaults = {
                 "category": category,
                 "name": snapshot["name"][:200],
@@ -80,6 +102,8 @@ def import_available_products(
                 "currency": "USD",
                 "provider": provider,
                 "external_sku": snapshot["external_sku"][:200],
+                # Stock came back: the product is sellable again, unless it is
+                # still waiting for review.
                 "is_active": False if require_review else True,
             }
             product, is_new = Product.objects.update_or_create(slug=slug, defaults=defaults)
@@ -96,7 +120,7 @@ def import_available_products(
                 if delta:
                     counts["stock_changed"] += 1
         if deactivate_missing:
-            counts["deactivated"] = (
+            counts["deactivated"] += (
                 Product.objects.filter(provider=provider, is_active=True)
                 .exclude(slug__in=seen_slugs)
                 .update(is_active=False)
