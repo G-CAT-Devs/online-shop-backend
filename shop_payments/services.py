@@ -516,9 +516,21 @@ def _credit_wallet_for_topup(order):
     confirmation cannot credit twice. The order is already paid at this point;
     a failure here is logged and left to reconciliation, never raised.
     """
+    from shop.models import OrderIdempotency
+    from shop.services import topup_request_digest
     from wallet.models import WalletTransaction
     from wallet.services import adjust_balance, get_wallet
 
+    # An empty order is only a top-up if it was created as one: an order whose
+    # items were all removed by an operator must never become free wallet money.
+    claim = (
+        OrderIdempotency.objects.filter(order=order)
+        .values_list("request_digest", flat=True)
+        .first()
+    )
+    if claim != topup_request_digest(order.total_amount, order.currency):
+        logger.warning("order %s is empty but not a top-up; not crediting", order.pk)
+        return
     if WalletTransaction.objects.filter(order=order, kind=WalletTransaction.Kind.DEPOSIT).exists():
         return
     wallet = get_wallet(order.user)
