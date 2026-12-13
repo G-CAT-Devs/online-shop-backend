@@ -1,4 +1,4 @@
-﻿"""Custom-amount wallet top-ups.
+"""Custom-amount wallet top-ups.
 
 The customer names an amount; the server never guesses one. The top-up is an
 order with no items, so it rides the exact same payment path (frozen quote,
@@ -136,7 +136,24 @@ class TopupEndpointTests(PaymentIntegrationTestCase):
         deposit = WalletTransaction.objects.get(order=order, kind="deposit")
         self.assertEqual(deposit.amount, Decimal("25.00"))
 
-    def test_a_replayed_confirmation_never_credits_twice(self):
+    def test_an_order_that_is_empty_but_not_a_topup_is_never_credited(self):
+        # An operator deleting every item from a paid order must not turn it into
+        # free wallet money: only a real top-up claim may credit a wallet.
+        order, _ = create_topup_order(
+            user=self.user, amount=Decimal("25.00"), currency="USD", key="not-a-topup"
+        )
+        from shop.models import OrderIdempotency
+        from shop_payments.services import _credit_wallet_for_topup
+
+        OrderIdempotency.objects.filter(order=order).update(request_digest="0" * 64)
+        Order.objects.filter(pk=order.pk).update(status="paid")
+        order.refresh_from_db()
+
+        _credit_wallet_for_topup(order)
+
+        wallet = get_wallet(self.user)
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, Decimal("0.00"))
         response = self.client.post(
             "/api/v1/shop/orders/topups/",
             {"amount": "25.00", "currency": "USD"},
