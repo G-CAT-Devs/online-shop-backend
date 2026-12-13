@@ -12,7 +12,15 @@ from unittest.mock import patch
 from django.test import TestCase, override_settings
 
 from shop.brands import detect_brand
-from shop.enrich import EnrichmentError, build_messages, classify, parse_answer, resolve_config
+from shop.enrich import (
+    EnrichmentError,
+    build_messages,
+    classify,
+    parse_answer,
+    parse_translation,
+    resolve_config,
+    translate_description,
+)
 from shop.models import Category, LearnedBrand, Product, ShopSetting
 
 
@@ -112,6 +120,42 @@ class ClassifyTests(TestCase):
         sent = post.call_args.kwargs["json"]
         self.assertEqual(sent["model"], "test-model")
         self.assertEqual(sent["temperature"], 0)
+
+
+class TranslationTests(TestCase):
+    def test_the_persian_description_is_read_from_its_own_schema(self):
+        self.assertEqual(
+            parse_translation('{"description_fa": "لینک فعال‌سازی ۱۲ ماهه"}'),
+            "لینک فعال‌سازی ۱۲ ماهه",
+        )
+
+    def test_an_answer_without_the_field_is_empty_not_an_error(self):
+        self.assertEqual(parse_translation('{"brand": "x"}'), "")
+
+    def test_an_empty_description_is_not_sent_to_the_model(self):
+        with patch("shop.enrich._ask") as ask:
+            self.assertEqual(translate_description("Some Plan", "   "), "")
+        ask.assert_not_called()
+
+    def test_the_translation_prompt_forbids_inventing_terms(self):
+        response = type(
+            "Response",
+            (),
+            {
+                "raise_for_status": lambda self: None,
+                "json": lambda self: {
+                    "choices": [{"message": {"content": '{"description_fa": "ترجمه"}'}}]
+                },
+            },
+        )()
+        with override_settings(SHOP_ENRICH_LLM_MODEL="test-model"):
+            with patch("requests.post", return_value=response) as post:
+                self.assertEqual(
+                    translate_description("Gemini Plus", "12 months, no warranty"), "ترجمه"
+                )
+        system_prompt = post.call_args.kwargs["json"]["messages"][0]["content"]
+        self.assertIn("do not invent", system_prompt)
+        self.assertIn("Persian", system_prompt)
 
 
 class EnrichCommandTests(TestCase):
