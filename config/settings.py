@@ -377,6 +377,17 @@ SHOP_ENRICH_LLM_MODEL = env("SHOP_ENRICH_LLM_MODEL", default="")
 SHOP_ENRICH_LLM_API_KEY = env("SHOP_ENRICH_LLM_API_KEY", default="")
 SHOP_ENRICH_LLM_TIMEOUT_SECONDS = env.int("SHOP_ENRICH_LLM_TIMEOUT_SECONDS", default=45)
 
+# --- Auto-cancel stale pending orders ---
+# Only orders with status="pending" AND no Payment row are cancelled.
+# A "payment_pending" order, or any order with a Payment row, is NEVER
+# auto-cancelled: money may already be in flight and this project's rule is
+# reconcile, never automatic retry/cancel.
+SHOP_ORDERS_AUTOCANCEL_ENABLED = env.bool("SHOP_ORDERS_AUTOCANCEL_ENABLED", default=True)
+SHOP_ORDERS_AUTOCANCEL_MINUTES = env.int("SHOP_ORDERS_AUTOCANCEL_MINUTES", default=15)
+SHOP_ORDERS_AUTOCANCEL_CHECK_SECONDS = env.int(
+    "SHOP_ORDERS_AUTOCANCEL_CHECK_SECONDS", default=60
+)
+
 # Log to stdout/stderr. Do not write rotating log files from multiple workers.
 LOGGING = {
     "version": 1,
@@ -406,6 +417,17 @@ if SHOP_SUPPLIERS_SYNC_ENABLED:
             "options": {"expires": SHOP_SUPPLIERS_SYNC_MINUTES * 60},
         }
     del _provider
+
+# Release the stock reservation of an unpaid order instead of holding it for
+# that customer forever. Only status="pending" orders without a Payment row are
+# touched; `payment_pending` is reconciled by a human, never auto-cancelled.
+if SHOP_ORDERS_AUTOCANCEL_ENABLED:
+    CELERY_BEAT_SCHEDULE["shop-cancel-stale-pending-orders"] = {
+        "task": "shop.cancel_stale_pending_orders",
+        "schedule": SHOP_ORDERS_AUTOCANCEL_CHECK_SECONDS,
+        # A backlog of ticks is useless: the next tick sees the same rows.
+        "options": {"expires": SHOP_ORDERS_AUTOCANCEL_CHECK_SECONDS},
+    }
 
 # --- Production Security ---
 SECURE_SSL_REDIRECT = env("SECURE_SSL_REDIRECT")
