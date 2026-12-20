@@ -7,8 +7,9 @@
 
 `GET /api/v1/shop/fx/`
     The live USD/IRT rate, so a client can show a toman price next to a dollar
-    one. Same source and same margin the payment quote uses, so the number a
-    customer sees is the number the gateway will charge.
+    one, plus the staff-configured ``display_markup_percent`` the client adds on
+    top of the converted catalogue price. The markup is display-only; the
+    payment quote keeps its own margin in ``shop_payments.quotes``.
 
 Trust model for the session endpoint:
 
@@ -24,6 +25,7 @@ Trust model for the session endpoint:
 from __future__ import annotations
 
 import hmac
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -127,6 +129,23 @@ def bot_session(request):
     )
 
 
+DEFAULT_DISPLAY_MARKUP_PERCENT = Decimal("20")
+
+
+def display_markup_percent() -> Decimal:
+    """Staff-configured catalogue markup percentage; 20 when unset or invalid."""
+    from shop.models import ShopSetting
+
+    raw = ShopSetting.get(ShopSetting.Key.DISPLAY_MARKUP_PERCENT, "")
+    try:
+        value = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        return DEFAULT_DISPLAY_MARKUP_PERCENT
+    if not value.is_finite() or value < 0:
+        return DEFAULT_DISPLAY_MARKUP_PERCENT
+    return value
+
+
 @api_view(["GET"])
 @authentication_classes([])
 @permission_classes([permissions.AllowAny])
@@ -138,10 +157,11 @@ def fx_rate(request):
     return Response(
         {
             "usd_irt_toman": str(toman),
+            "display_markup_percent": str(display_markup_percent()),
             "currency": "IRT",
             "source": "TGJU",
         }
     )
 
 
-__all__ = ["bot_session", "fx_rate"]
+__all__ = ["bot_session", "display_markup_percent", "fx_rate"]

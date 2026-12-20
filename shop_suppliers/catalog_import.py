@@ -106,6 +106,16 @@ def import_available_products(
                 # still waiting for review.
                 "is_active": False if require_review else True,
             }
+            previous_description = (
+                Product.objects.filter(slug=slug)
+                .values_list("description", flat=True)
+                .first()
+            )
+            if previous_description is not None and previous_description != defaults["description"]:
+                # The source text changed: the stored Persian translation is
+                # stale until enrich_catalog --translate runs again. An
+                # unchanged description keeps its translation across syncs.
+                defaults["description_fa"] = ""
             product, is_new = Product.objects.update_or_create(slug=slug, defaults=defaults)
             counts["created" if is_new else "updated"] += 1
             if sync_stock and not is_new:
