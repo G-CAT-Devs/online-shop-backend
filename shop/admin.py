@@ -1,3 +1,5 @@
+from decimal import Decimal, InvalidOperation
+
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -23,15 +25,33 @@ class ShopSettingForm(forms.ModelForm):
     class Meta:
         model = ShopSetting
         fields = "__all__"
-        widgets = {"value": forms.PasswordInput(render_value=False)}
 
-    def clean(self):
-        cleaned = super().clean()
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         if self.instance.key == ShopSetting.Key.ENRICH_API_KEY:
-            value = cleaned.get("value")
-            if not value and self.instance.pk:
-                cleaned["value"] = ShopSetting.objects.get(pk=self.instance.pk).value
-        return cleaned
+            self.fields["value"].widget = forms.PasswordInput(render_value=False)
+        elif self.instance.key == ShopSetting.Key.DISPLAY_MARKUP_PERCENT:
+            self.fields["value"].help_text = (
+                "Percent added to the converted catalogue price shown in the bot (e.g. 20)."
+            )
+
+    def clean_value(self):
+        value = self.cleaned_data.get("value", "")
+        if not value and self.instance.pk:
+            existing = ShopSetting.objects.get(pk=self.instance.pk).value
+            if self.instance.key in (
+                ShopSetting.Key.ENRICH_API_KEY,
+                ShopSetting.Key.DISPLAY_MARKUP_PERCENT,
+            ):
+                return existing
+        if self.instance.key == ShopSetting.Key.DISPLAY_MARKUP_PERCENT and value:
+            try:
+                number = Decimal(str(value))
+            except (InvalidOperation, ValueError):
+                raise forms.ValidationError("Enter a number, e.g. 20.")
+            if not number.is_finite() or number < 0:
+                raise forms.ValidationError("Enter a non-negative number, e.g. 20.")
+        return value
 
 
 @admin.register(ShopSetting)

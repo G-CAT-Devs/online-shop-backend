@@ -202,6 +202,7 @@ Query parameters: `category__slug`, `currency` (`IRT` or `USD`), `kind`
   "name": "Runway Pro 12m",
   "slug": "aix-runway-pro-12m",
   "description": "Full supplier description...",
+  "description_fa": "توضیح فارسی محصول (empty until translated)",
   "kind": "subscription",
   "price": "56.25",
   "currency": "USD",
@@ -218,6 +219,13 @@ One product (same fields).
 ### GET `/api/v1/shop/categories/`
 
 List categories (`id`, `name`, `slug`, `description`), filter with `search`.
+
+### GET `/api/v1/shop/fx/`
+
+Public USD/IRT rate for display conversion: `usd_irt_toman`,
+`display_markup_percent` (staff-editable in Django admin as the
+`display_markup_percent` ShopSetting, default `20`), `currency`, `source`.
+`description_fa` is filled by `python manage.py enrich_catalog --translate`.
 
 ## 5. Orders (authenticated)
 

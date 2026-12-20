@@ -67,6 +67,22 @@ class ImportTests(TestCase):
         import_available_products("aix", require_review=False, deactivate_missing=True)
         self.assertTrue(Product.objects.get(slug="akunding-other").is_active)
 
+    def test_a_changed_supplier_description_clears_the_stale_translation(self):
+        snapshot(sku="sku-1")
+        import_available_products("aix", require_review=False)
+        Product.objects.filter(slug="aix-sku-1").update(description_fa="توضیح قبلی")
+
+        # An unchanged description keeps the stored Persian translation.
+        import_available_products("aix", require_review=False)
+        self.assertEqual(Product.objects.get(slug="aix-sku-1").description_fa, "توضیح قبلی")
+
+        # A changed source description makes the translation stale.
+        SupplierProduct.objects.filter(external_sku="sku-1").update(description="Two months")
+        import_available_products("aix", require_review=False)
+        product = Product.objects.get(slug="aix-sku-1")
+        self.assertEqual(product.description, "Two months")
+        self.assertEqual(product.description_fa, "")
+
     def test_zero_stock_snapshot_creates_no_product(self):
         snapshot(stock=0)
         counts = import_available_products("aix", require_review=False)

@@ -106,6 +106,25 @@ class FxRateTests(TestCase):
             response = self.client.get("/api/v1/shop/fx/")
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["data"]["usd_irt_toman"], "292500")
+        self.assertEqual(response.json()["data"]["display_markup_percent"], "20")
+
+    def test_the_display_markup_follows_the_admin_setting(self):
+        from shop.models import ShopSetting
+
+        ShopSetting.put(ShopSetting.Key.DISPLAY_MARKUP_PERCENT, "15")
+        with patch("shop_payments.fx.usd_irt_toman", return_value=Decimal("292500")):
+            response = self.client.get("/api/v1/shop/fx/")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["display_markup_percent"], "15")
+
+    def test_a_broken_markup_falls_back_to_20(self):
+        from shop.models import ShopSetting
+
+        ShopSetting.put(ShopSetting.Key.DISPLAY_MARKUP_PERCENT, "not-a-number")
+        with patch("shop_payments.fx.usd_irt_toman", return_value=Decimal("292500")):
+            response = self.client.get("/api/v1/shop/fx/")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["display_markup_percent"], "20")
 
     def test_an_unavailable_rate_is_503_not_a_guess(self):
         from shop_payments import fx

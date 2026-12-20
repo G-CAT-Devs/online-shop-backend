@@ -4,7 +4,7 @@
     python manage.py enrich_catalog                    # deterministic pass only
     python manage.py enrich_catalog --llm              # + the LLM for the rest
     python manage.py enrich_catalog --llm --limit 20   # bounded, for a first look
-    python manage.py enrich_catalog --llm --translate   # also rewrite descriptions
+    python manage.py enrich_catalog --llm --translate   # also fill description_fa
 
 Order of work per product:
 
@@ -13,11 +13,15 @@ Order of work per product:
 2. A brand the LLM invented earlier (``LearnedBrand``) is reused, so the same
    name is never paid for twice and an operator can see what was added.
 3. Only then the LLM (``shop.enrich``), configured in the Django admin.
+4. With ``--translate`` the LLM writes the Persian text into
+   ``Product.description_fa``. The English ``description`` is never rewritten,
+   so the hourly supplier sync stays compatible and the source stays auditable.
 
 Nothing here touches price, stock or activation: it only fills text fields.
 """
 
 from django.core.management.base import BaseCommand
+from django.db.models import Q
 
 from shop.brands import detect_brand
 from shop.enrich import EnrichmentError, classify, translate_description
@@ -25,7 +29,7 @@ from shop.models import LearnedBrand, Product
 
 
 class Command(BaseCommand):
-    help = "Detect product brand/type (keyword table first, LLM as a fallback)."
+    help = "Detect product brand/type and fill description_fa (LLM as a fallback)."
 
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true", help="Show changes only")
@@ -37,7 +41,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--translate",
             action="store_true",
-            help="Also rewrite the description into Persian with the LLM",
+            help="Also fill Product.description_fa with a Persian translation",
         )
         parser.add_argument(
             "--limit", type=int, default=0, help="Process at most N products (0 = all)"
@@ -52,10 +56,16 @@ class Command(BaseCommand):
         overwrite = options["overwrite"]
 
         products = Product.objects.only(
-            "id", "name", "description", "brand", "product_type"
+            "id", "name", "description", "description_fa", "brand", "product_type"
         ).order_by("name")
         if not overwrite:
-            products = products.filter(brand="") | products.filter(product_type="")
+            needs_classify = Q(brand="") | Q(product_type="")
+            if options["translate"]:
+                products = products.filter(
+                    needs_classify | (Q(description_fa="") & ~Q(description=""))
+                )
+            else:
+                products = products.filter(needs_classify)
         if options["limit"]:
             products = products[: options["limit"]]
 
@@ -63,7 +73,7 @@ class Command(BaseCommand):
         for product in products:
             brand = "" if overwrite else product.brand
             product_type = "" if overwrite else product.product_type
-            description = ""
+            description_fa = ""
 
             if not brand:
                 brand = detect_brand(product.name)
@@ -81,15 +91,15 @@ class Command(BaseCommand):
                     failed += 1
 
             if options["translate"]:
-                description = self._translate(product)
+                description_fa = self._translate(product)
 
             fields = []
             if brand and brand != product.brand:
                 fields.append("brand")
             if product_type and product_type != product.product_type:
                 fields.append("product_type")
-            if description and description != product.description:
-                fields.append("description")
+            if description_fa and description_fa != product.description_fa:
+                fields.append("description_fa")
             if not fields:
                 continue
 
@@ -97,14 +107,14 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"  {product.name[:44]:46} -> {brand or product.brand or '-'} "
                 f"/ {product_type or product.product_type or '-'}"
-                + (" [fa]" if description else "")
+                + (" [fa]" if description_fa else "")
             )
             if dry:
                 continue
             product.brand = brand or product.brand
             product.product_type = product_type or product.product_type
-            if description:
-                product.description = description
+            if description_fa:
+                product.description_fa = description_fa
             product.save(update_fields=[*fields, "updated_at"])
 
         self.stdout.write(
@@ -141,7 +151,7 @@ class Command(BaseCommand):
         return answer
 
     def _translate(self, product) -> str:
-        """Persian description, or "" when the LLM cannot produce one."""
+        """Persian ``description_fa``, or "" when the LLM cannot produce one."""
         try:
             return translate_description(product.name, product.description or "")
         except EnrichmentError as error:

@@ -81,6 +81,7 @@ class ShopSetting(models.Model):
         ENRICH_BASE_URL = "enrich_base_url", "Enrichment base URL"
         ENRICH_MODEL = "enrich_model", "Enrichment model"
         ENRICH_API_KEY = "enrich_api_key", "Enrichment API key"
+        DISPLAY_MARKUP_PERCENT = "display_markup_percent", "Display price markup percent"
 
     key = models.CharField(max_length=64, choices=Key.choices, unique=True)
     value = models.TextField(blank=True, default="")
@@ -140,6 +141,10 @@ class Product(BaseModel):
     name = models.CharField(max_length=200)
     slug = models.SlugField(max_length=210, unique=True)
     description = models.TextField(blank=True)
+    # Persian translation of ``description``, filled by enrich_catalog
+    # --translate. Kept separate so the hourly supplier sync cannot overwrite
+    # it with the English source text.
+    description_fa = models.TextField(blank=True, default="")
     # What the customer shops by ("ChatGPT", "CapCut"). Detected from the
     # supplier name on import and editable by an operator; empty means unknown,
     # which the storefront shows as "other" rather than guessing.

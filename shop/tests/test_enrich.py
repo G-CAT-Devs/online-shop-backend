@@ -232,3 +232,46 @@ class EnrichCommandTests(TestCase):
         self.assertEqual(self.product.price, Decimal("10.00"))
         self.assertEqual(self.product.stock_quantity, 3)
         self.assertTrue(self.product.is_active)
+
+    def test_translate_fills_description_fa_and_keeps_the_english_source(self):
+        self.product.description = "12 months, no warranty"
+        self.product.brand = "ChatGPT"
+        self.product.product_type = "subscription"
+        self.product.save(update_fields=["description", "brand", "product_type"])
+        with patch(
+            "shop.management.commands.enrich_catalog.translate_description",
+            return_value="۱۲ ماه، بدون ضمانت",
+        ) as translate_mock:
+            self._run("--translate")
+        translate_mock.assert_called_once_with("Some Unlisted Thing 12M", "12 months, no warranty")
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description_fa, "۱۲ ماه، بدون ضمانت")
+        self.assertEqual(self.product.description, "12 months, no warranty")
+
+    def test_translate_skips_products_that_already_have_a_translation(self):
+        self.product.description = "12 months"
+        self.product.description_fa = "۱۲ ماه"
+        self.product.brand = "ChatGPT"
+        self.product.product_type = "subscription"
+        self.product.save(update_fields=["description", "description_fa", "brand", "product_type"])
+        with patch(
+            "shop.management.commands.enrich_catalog.translate_description",
+            return_value="دوباره",
+        ) as translate_mock:
+            self._run("--translate")
+        translate_mock.assert_not_called()
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description_fa, "۱۲ ماه")
+
+    def test_translate_dry_run_writes_no_translation(self):
+        self.product.description = "12 months"
+        self.product.brand = "ChatGPT"
+        self.product.product_type = "subscription"
+        self.product.save(update_fields=["description", "brand", "product_type"])
+        with patch(
+            "shop.management.commands.enrich_catalog.translate_description",
+            return_value="۱۲ ماه",
+        ):
+            self._run("--translate", "--dry-run")
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.description_fa, "")
